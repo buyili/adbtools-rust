@@ -52,15 +52,23 @@ enum Msg {
     },
 }
 
-/// 一次二维码配对会话，从生成二维码到配对、连接结束。
+/// 一次二维码配对会话：只有后台线程的识别信息，界面上的东西在 [`QrView`]。
 struct QrSession {
     tag: u64,
+    started: Instant,
+    cancel: Arc<AtomicBool>,
+}
+
+/// 二维码对话框当前画的内容。
+///
+/// 关掉对话框时不能立刻清空：cpui 的弹窗关闭后还会淡出几帧，这几帧里 `children`
+/// 照样执行，内容一变空就会闪出一个小的空框。
+#[derive(Clone)]
+struct QrView {
     image: Bitmap,
     status: String,
     error: bool,
     done: bool,
-    started: Instant,
-    cancel: Arc<AtomicBool>,
 }
 
 /// 命令框里的命令会被解析成这几种动作。
@@ -113,6 +121,9 @@ pub struct AdbTools {
     /// 二维码配对的当前会话；对话框关掉就置空并让后台线程退出。
     qr: Option<QrSession>,
     qr_seq: u64,
+    /// 对话框要画的内容。关闭后多留一会儿，等淡出动画走完。
+    qr_view: Option<QrView>,
+    qr_view_until: Option<Instant>,
     /// 配对并连接成功之后，过一小会儿自动收起对话框，把结果留给 toast。
     qr_close_at: Option<Instant>,
     qr_toast: Option<String>,
@@ -172,6 +183,8 @@ impl AdbTools {
             pair_code: String::new(),
             qr: None,
             qr_seq: 0,
+            qr_view: None,
+            qr_view_until: None,
             qr_close_at: None,
             qr_toast: None,
             rename_serial: None,
@@ -215,6 +228,14 @@ impl AdbTools {
             && !ui.is_dialog_open("pair_qr");
         if qr_gone {
             self.cancel_qr();
+        }
+        // 淡出动画走完了，把留着的画面也清掉。
+        if self
+            .qr_view_until
+            .is_some_and(|at| Instant::now() >= at)
+        {
+            self.qr_view_until = None;
+            self.qr_view = None;
         }
         let due = self.refresh_due || self.last_refresh.elapsed() > Duration::from_secs(10);
         if due && !self.refreshing {
@@ -420,28 +441,25 @@ impl AdbTools {
                     }
                 }
                 Msg::QrProgress { tag, status, done } => {
-                    let mut refresh = false;
+                    let active = self.qr.as_ref().is_some_and(|session| session.tag == tag);
                     let mut success: Option<String> = None;
-                    if let Some(session) = self.qr.as_mut() {
-                        if session.tag == tag {
+                    if active {
+                        if let Some(view) = self.qr_view.as_mut() {
                             if let Some(text) = status {
-                                session.status = text;
+                                view.status = text;
                             }
                             if let Some((ok, message)) = done {
-                                session.status = message.clone();
-                                session.error = !ok;
-                                session.done = true;
-                                refresh = ok;
+                                view.status = message.clone();
+                                view.error = !ok;
+                                view.done = true;
                                 if ok {
                                     success = Some(message);
                                 }
                             }
                         }
                     }
-                    if refresh {
-                        self.refresh_due = true;
-                    }
                     if let Some(message) = success {
+                        self.refresh_due = true;
                         self.qr_close_at = Some(Instant::now() + Duration::from_millis(1600));
                         self.qr_toast = Some(message);
                     }
@@ -907,13 +925,16 @@ impl AdbTools {
         let cancel = Arc::new(AtomicBool::new(false));
         self.qr = Some(QrSession {
             tag,
+            started: Instant::now(),
+            cancel: cancel.clone(),
+        });
+        self.qr_view = Some(QrView {
             image,
             status: "等待手机扫码…".to_string(),
             error: false,
             done: false,
-            started: Instant::now(),
-            cancel: cancel.clone(),
         });
+        self.qr_view_until = None;
 
         let adb = self.adb.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
@@ -1025,9 +1046,14 @@ impl AdbTools {
     }
 
     /// 结束当前二维码会话：置取消位，让后台线程下一轮就退出。
+    ///
+    /// 画面（`qr_view`）先留着：弹窗关闭后还要淡出几帧，这几帧内容不能空。
     fn cancel_qr(&mut self) {
         if let Some(session) = self.qr.take() {
             session.cancel.store(true, Ordering::Relaxed);
+        }
+        if self.qr_view.is_some() && self.qr_view_until.is_none() {
+            self.qr_view_until = Some(Instant::now() + Duration::from_millis(800));
         }
     }
 
@@ -2030,15 +2056,8 @@ impl AdbTools {
     }
 
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
-        // 二维码配对。图片和文字先克隆出来，闭包里就不借 self 了。
-        let qr_view = self.qr.as_ref().map(|session| {
-            (
-                session.image.clone(),
-                session.status.clone(),
-                session.error,
-                session.done,
-            )
-        });
+        // 二维码配对。画面先克隆出来，闭包里就不借 self 了。
+        let qr_view = self.qr_view.clone();
         let mut qr_regen = false;
         let mut qr_use_code = false;
         let mut qr_close = false;
@@ -2047,16 +2066,16 @@ impl AdbTools {
             .children(|ui| {
                 let theme = ui.theme();
                 match &qr_view {
-                    Some((image, status, error, done)) => {
+                    Some(view) => {
                         ui.text("手机：设置 → 开发者选项 → 无线调试 → 使用二维码配对设备")
                             .text_sm()
                             .text_color(theme.muted_foreground);
                         ui.row().w_fill().justify_center().children(|ui| {
-                            ui.image(image);
+                            ui.image(&view.image);
                         });
-                        ui.text(status).text_sm().text_color(if *error {
+                        ui.text(&view.status).text_sm().text_color(if view.error {
                             theme.danger
-                        } else if *done {
+                        } else if view.done {
                             theme.success
                         } else {
                             theme.muted_foreground
@@ -2068,10 +2087,7 @@ impl AdbTools {
                             .text_color(theme.muted_foreground);
                     }
                 }
-                let finished = qr_view
-                    .as_ref()
-                    .map(|(_, _, _, done)| *done)
-                    .unwrap_or(false);
+                let finished = qr_view.as_ref().is_some_and(|view| view.done);
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
                     if ui.button("Cancel").outline().clicked() {
                         qr_close = true;
