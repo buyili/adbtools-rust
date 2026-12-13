@@ -93,6 +93,14 @@ struct Resolved {
     display: String,
 }
 
+/// 命令栏下方的一条示例，对应 assets/command_examples.json 的一项。
+#[derive(Clone)]
+struct Example {
+    args: String,
+    /// 这条命令必须选一台设备才跑得起来（`adb -s <serial> ...`）。
+    need_device: bool,
+}
+
 pub struct AdbTools {
     cfg: Config,
     adb: Adb,
@@ -1829,7 +1837,12 @@ impl AdbTools {
                     .w_fill()
                     .truncate();
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    let examples = ui.button("Examples").ghost().small().response();
+                    let examples = ui
+                        .button("Examples")
+                        .ghost()
+                        .small()
+                        .tooltip("常用命令，点一条直接执行")
+                        .response();
                     ui.popover(&examples).children(|ui| {
                         self.examples_popup(ui);
                     });
@@ -2025,16 +2038,47 @@ impl AdbTools {
     }
 
     fn examples_popup(&mut self, ui: &mut Ui<'_>) {
-        ui.scroll().h(260).w(300).children(|ui| {
+        let has_device = self.selected.is_some();
+        ui.scroll().h(260).w(380).children(|ui| {
             ui.column().w_fill().gap(2).children(|ui| {
                 for example in command_examples() {
-                    if ui.menu_item(example).clicked() {
-                        self.cmd = example.clone();
+                    let blocked = example.need_device && !has_device;
+                    let item = ui
+                        .menu_item(&example.args)
+                        .disabled(blocked)
+                        .tooltip(if blocked {
+                            "先选一台设备"
+                        } else {
+                            "点击执行"
+                        });
+                    if item.clicked() {
+                        self.run_example(example);
                         ui.close_popover();
                     }
                 }
             });
         });
+    }
+
+    /// 点示例直接执行，规则照 Flutter 版：去掉开头的 `adb`；`shell` 后面的整段作为一个
+    /// 参数（`adb shell "dumpsys ... | grep ..."` 才是手机端要跑的东西）；只有需要设备的
+    /// 命令才补 `-s <serial>`。
+    fn run_example(&mut self, example: &Example) {
+        if example.need_device && self.selected.is_none() {
+            self.notice("先选一台设备", true);
+            return;
+        }
+        let serial = if example.need_device {
+            self.selected.as_deref()
+        } else {
+            None
+        };
+        let args = example_args(&example.args, serial);
+        if args.is_empty() {
+            return;
+        }
+        let display = format!("adb {}", args.join(" "));
+        self.run_adb(display, args, Duration::from_secs(120));
     }
 
     fn footer(&mut self, ui: &mut Ui<'_>) {
@@ -2371,22 +2415,98 @@ fn last_seen_text(ms: i64) -> String {
     }
 }
 
-/// 内置的常用命令（来自 assets/command_examples.json）。
-fn command_examples() -> &'static Vec<String> {
-    static EXAMPLES: OnceLock<Vec<String>> = OnceLock::new();
+/// 内置的常用命令（来自 assets/command_examples.json，和 Flutter 版同一份文件）。
+fn command_examples() -> &'static Vec<Example> {
+    static EXAMPLES: OnceLock<Vec<Example>> = OnceLock::new();
     EXAMPLES.get_or_init(|| {
-        include_str!("../assets/command_examples.json")
-            .lines()
-            .filter_map(|line| {
-                let rest = line.trim().strip_prefix("\"args\"")?;
-                let rest = rest.trim_start().strip_prefix(':')?.trim_start();
-                let rest = rest.strip_prefix('"')?;
-                let end = rest.find('"')?;
-                Some(rest[..end].to_string())
-            })
-            .filter(|example| !example.trim().is_empty())
-            .collect()
+        let mut list = Vec::new();
+        let mut pending: Option<String> = None;
+        for line in include_str!("../assets/command_examples.json").lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("\"args\"") {
+                let rest = rest.trim_start();
+                let Some(rest) = rest.strip_prefix(':') else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                let Some(rest) = rest.strip_prefix('"') else {
+                    continue;
+                };
+                let Some(end) = rest.find('"') else {
+                    continue;
+                };
+                pending = Some(json_unescape(&rest[..end]));
+            } else if let Some(rest) = line.strip_prefix("\"needDevice\"") {
+                let rest = rest.trim_start();
+                let Some(rest) = rest.strip_prefix(':') else {
+                    continue;
+                };
+                let need_device = rest.trim_start().starts_with("true");
+                if let Some(args) = pending.take() {
+                    list.push(Example { args, need_device });
+                }
+            }
+        }
+        list
     })
+}
+
+/// JSON 字符串的反转义。示例里有 `sed -E 's/.../\\1/'` 这种带反斜杠的，原版 jsonDecode
+/// 会解成单个 `\`，这边也得一样，否则 sed 替换出来的内容多一层反斜杠。
+fn json_unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('/') => out.push('/'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// 把一条示例拼成 adb 的参数列表。`serial` 为 `Some` 时补 `-s <serial>`（只给需要设备的
+/// 命令传），`shell` 后面的整段作为一个参数，其余按空白切分。
+fn example_args(text: &str, serial: Option<&str>) -> Vec<String> {
+    let mut text = text.trim();
+    if let Some(rest) = text
+        .strip_prefix("adb ")
+        .or_else(|| text.strip_prefix("ADB "))
+    {
+        text = rest.trim();
+    }
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut args: Vec<String> = Vec::new();
+    if let Some(serial) = serial {
+        args.push("-s".to_string());
+        args.push(serial.to_string());
+    }
+    match text.split_once(char::is_whitespace) {
+        Some((head, rest)) if head.eq_ignore_ascii_case("shell") => {
+            args.push("shell".to_string());
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                args.push(rest.to_string());
+            }
+        }
+        _ => args.extend(text.split_whitespace().map(str::to_string)),
+    }
+    args
 }
 
 /// 找可执行文件：显式路径 > 程序目录 > 工程目录 > PATH。
@@ -2436,4 +2556,58 @@ fn which(name: &str) -> Option<String> {
 #[allow(dead_code)]
 fn out_text(out: &Out) -> String {
     out.text()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn examples_match_the_json() {
+        let list = command_examples();
+        assert_eq!(list.len(), 18, "示例条数要和 assets/command_examples.json 一致");
+        assert_eq!(list[0].args, "version");
+        assert!(!list[0].need_device);
+        assert_eq!(list[5].args, "shell wm size");
+        assert!(list[5].need_device);
+        assert_eq!(
+            list.iter().filter(|example| !example.need_device).count(),
+            5,
+            "version / devices / devices -l / mdns check / mdns services"
+        );
+    }
+
+    #[test]
+    fn json_unescape_keeps_sed_backslashes() {
+        let list = command_examples();
+        let sed = list
+            .iter()
+            .find(|example| example.args.contains("sed -E"))
+            .expect("示例里应有一条 sed 命令");
+        assert!(sed.args.contains("/\\1/'"), "反斜杠要解成单个：{}", sed.args);
+    }
+
+    #[test]
+    fn example_args_follow_the_flutter_rules() {
+        // 需要设备：补 -s，shell 后面整段当一个参数。
+        assert_eq!(
+            example_args("shell wm size", Some("cd26c0b")),
+            vec!["-s", "cd26c0b", "shell", "wm size"]
+        );
+        // 不需要设备：不补 -s，按空白切分。
+        assert_eq!(example_args("devices -l", None), vec!["devices", "-l"]);
+        // 带管道和引号的一段原样留给手机端 shell，别在本地拆开。
+        let long = "shell dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity'";
+        assert_eq!(
+            example_args(long, Some("s1")),
+            vec![
+                "-s",
+                "s1",
+                "shell",
+                "dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity'"
+            ]
+        );
+        // 手写带 adb 前缀的写法也要能跑。
+        assert_eq!(example_args("adb version", None), vec!["version"]);
+    }
 }
