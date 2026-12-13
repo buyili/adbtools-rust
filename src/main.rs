@@ -10,7 +10,13 @@ mod model;
 mod scrcpy;
 mod store;
 
-use cpui::{Appearance, Options};
+use cpui::{Appearance, Bitmap, Options};
+
+/// 窗口图标：橙色齿轮（Rust 味儿）+ 镂空的 Android 机器人头，透明底 512×512。
+/// 图源和转换脚本见 `assets/`、`scripts/make-icon.ps1`。
+fn app_icon() -> Option<Bitmap> {
+    Bitmap::from_png(include_bytes!("../assets/icon.png")).ok()
+}
 
 /// 原生标题栏不归 cpui 管，深色主题下单独告诉 DWM，否则深色界面配亮色标题栏。
 #[cfg(windows)]
@@ -100,11 +106,14 @@ fn main() -> Result<(), cpui::Error> {
         model::ThemeMode::Dark => Appearance::Dark,
     };
 
-    let options = Options::new("ADB Tools")
+    let mut options = Options::new("ADB Tools")
         .size(1080, 680)
         .min_size(900, 600)
         .centered()
         .appearance(appearance);
+    if let Some(icon) = app_icon() {
+        options = options.icon(icon);
+    }
 
     titlebar::start();
     cpui::run(options, app::AdbTools::new())

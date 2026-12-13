@@ -9,6 +9,10 @@ cpui = "0.2.1"
 # 只用来生成二维码矩阵，渲染到 cpui 位图由我们自己放大像素，不需要 image / svg 这些后端。
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 
+# 构建期依赖：只用来把 assets/app.ico 嵌进 exe 的资源段（运行时不参与）。
+[build-dependencies]
+winresource = "0.1"
+
 [[bin]]
 name = "adbtools-rust"
 path = "src/main.rs"

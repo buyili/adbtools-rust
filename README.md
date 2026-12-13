@@ -15,7 +15,7 @@
 - **APK 安装 / 文件推送**：拖拽文件到窗口或点选文件，安装走 `adb install -r`，推送走 `adb push --sync` 到 `/sdcard/ADBTools/`
 - **命令控制台**：随便写 `adb …` / `scrcpy …` / `shell …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；`Examples` 里有 18 条常用命令，点命令本身直接执行，点行尾的「填入」把它放进输入框（光标停在末尾，改完再按 Execute 或回车）。不需要设备的 `version` / `devices` / `mdns` 不挑设备，`shell …` 那类没选设备时置灰；`shell` 后面的整段原样交给手机端 shell，管道和引号都能用
 - **命令自动补全**：接的是原版那份 43 KB 数据集（202 条命令 + 20 条 adb 子命令 + 59 条权限），外加设备上已安装的包名，四类候选随输入实时出现：命令、`adb` 子命令、`pm grant/revoke` 的权限、`pm enable/disable` 的包名；↑↓ 选、Tab / Enter 填入（光标留在末尾）或直接鼠标点，Esc 收起。`adb shell …` / `adb exec-out …` 之后会自动回到普通 shell 的补全规则
-- **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、输出记录可清空
+- **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、窗口与 exe 图标、输出记录可清空
 
 ## 构建与运行
 
@@ -24,7 +24,24 @@ cargo build --release
 .\target\release\adbtools-rust.exe
 ```
 
-只有两个依赖：`cpui = "0.2.1"`（界面）和 `qrcode = "0.15"`（只用来出二维码矩阵，关掉了 image / svg 后端）。Rust 1.89+ / edition 2021。
+只有两个运行期依赖：`cpui = "0.2.1"`（界面）和 `qrcode = "0.15"`（只用来出二维码矩阵，关掉了 image / svg 后端）。构建期多一个 `winresource = "0.1"`，只负责把 `assets/app.ico` 嵌进 exe 的资源段，不参与运行。Rust 1.89+ / edition 2021。
+
+### 图标
+
+图标是橙色 Rust 齿轮 + 内部镂空的 Android 机器人头，透明底。`assets/` 下三个文件都从同一张母版 `icon-source.png` 确定性生成，改了母版就重跑脚本：
+
+```powershell
+pwsh -File scripts\make-icon.ps1
+```
+
+| 文件 | 用途 |
+| --- | --- |
+| `assets/icon-source.png` | 母版（1536×1536，深色底板） |
+| `assets/icon.png` | 512×512 透明底橙色版，窗口图标（`Options::icon`） |
+| `assets/icon-white.png` | 512×512 透明底纯白版，给深色背景/浅色界面留用 |
+| `assets/app.ico` | 16/24/32/48/64/128/256 七个尺寸，`build.rs` 嵌进 exe 资源 |
+
+脚本做的事：等比缩到 512 → 按**色度**（`max-min` 通道差）判图形，中性深灰底板整片转透明 → 裁掉透明边、留 4% 留白 → 单色填充 → 打包 ICO。用色度而不是亮度，是因为底板边缘抗锯齿后会偏亮，用亮度会把圆角底板一圈误留成实色。
 
 ### 打包成绿色版
 
@@ -69,8 +86,9 @@ adbtools-rust\
 ## 目录
 
 ```
+build.rs       把 assets/app.ico 嵌进 exe 资源段（资源管理器/任务栏图标）
 src/
-├── main.rs      入口、窗口选项、原生标题栏深色适配
+├── main.rs      入口、窗口选项、窗口图标、原生标题栏深色适配
 ├── app.rs       全部界面与交互
 ├── adb.rs       adb 命令封装与输出解析（含 base64url 实现）
 ├── scrcpy.rs    scrcpy 参数拼装与启动
@@ -78,6 +96,10 @@ src/
 ├── qr.rs        扫码配对：生成一次性服务名 / 密码、二维码矩阵转位图
 └── store.rs     settings.ini 读写
 assets/command_examples.json   示例命令（编译期 include_str! 进二进制）
+assets/icon-source.png         图标母版
+assets/icon.png / icon-white.png   透明底橙色 / 纯白 512×512
+assets/app.ico                 多尺寸图标，嵌进 exe
+scripts/make-icon.ps1          母版 → 上面三个文件的生成脚本
 tools/                         随包 adb 与 scrcpy
 dist/                          打包好的绿色版
 ```
