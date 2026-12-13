@@ -9,6 +9,7 @@
 - **设备列表**：`adb devices -l` 每 10 秒刷新，区分 USB / 无线设备，自动补全品牌 + 型号（一次 `shell` 往返读 7 个属性），支持读取手机端自定义设备名（`settings get global adb_tools_device_name`，`b64:` 前缀按 base64url 解码）
 - **无线连接**：`IP:端口` 直连、mDNS 自动发现（只收 `_adb-tls-connect`，30 秒节流）、配对（`adb pair`）、USB 设备一键 `tcpip 5555` + 切到当前 Wi-Fi
 - **历史设备**：连过的设备落盘保存，列表里直接一键重连
+- **断开连接**：无线设备行内就有红色的断链按钮，点一下走 `adb disconnect <serial>`，掉线（offline）的无线设备也能先断开重连；USB 设备不显示（对它断开没有意义）
 - **scrcpy 投屏**：码率 1–128 Mbps、关屏、显示触控、保持唤醒四个选项，参数拼好后脱离进程启动，输出实时回填
 - **APK 安装 / 文件推送**：拖拽文件到窗口或点选文件，安装走 `adb install -r`，推送走 `adb push --sync` 到 `/sdcard/ADBTools/`
 - **命令控制台**：随便写 `adb …` / `scrcpy …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；内置 60+ 条示例命令
@@ -83,4 +84,5 @@ dist/                          打包好的绿色版
 
 - 原版的自动补全数据（`assets/ashell_autocomplete_data.json`）原样搬过来了，但补全逻辑按 cpui 的输入框重写：候选面板是自己画的（两行式：命令 + 英文说明），原版那套 Flutter 组件没有对应物
 - 原版 About 里拉 GitHub API 的 release history 需要联网，这里换成纯本地的功能列表
+- 原版「断开连接」藏在设备行的「+」（more）菜单里，这里提到行内做成按钮，和 Scrcpy 并排，少一次点击
 - 其它功能一一对应，配置从 `shared_preferences` 换成本地的 ini 文件

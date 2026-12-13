@@ -736,6 +736,16 @@ impl AdbTools {
         );
     }
 
+    /// 断掉一台网络设备；断开成功后 `Msg::Done` 会自动触发设备列表刷新。
+    fn disconnect_device(&mut self, serial: &str) {
+        let display = format!("adb disconnect {serial}");
+        self.run_adb(
+            display,
+            vec!["disconnect".to_string(), serial.to_string()],
+            Duration::from_secs(10),
+        );
+    }
+
     /// 把设备切到 Wi-Fi：先开 5555 端口，再读 IP 并连接。
     fn switch_to_wifi(&mut self, serial: &str) {
         let id = self.push_task(format!("adb -s {serial} <切换到 Wi-Fi>"));
@@ -1185,36 +1195,54 @@ impl AdbTools {
                         .truncate();
                 });
 
-                if online {
-                    if !device.wifi {
-                        if ui
-                            .button("TCP/IP")
-                            .ghost()
-                            .small()
-                            .tooltip("开启无线调试端口 5555")
-                            .clicked()
-                        {
-                            self.run_tcpip(&serial);
-                        }
-                        if ui
-                            .button("Wi-Fi")
-                            .ghost()
-                            .small()
-                            .tooltip("开启端口并连接到当前 Wi-Fi")
-                            .clicked()
-                        {
-                            self.switch_to_wifi(&serial);
-                        }
+                // 右侧按钮按「无线设置 → 投屏 → 断开 → 更多」排。
+                // 断开只对网络设备有意义；历史 / mDNS 行的 serial 同样带端口，要排掉。
+                // 掉线（offline）的无线设备也留着断开，先断开再重连是常规操作。
+                let show_disconnect = device.wifi && !is_history && !is_mdns;
+                if online && !device.wifi {
+                    if ui
+                        .button("TCP/IP")
+                        .ghost()
+                        .small()
+                        .tooltip("开启无线调试端口 5555")
+                        .clicked()
+                    {
+                        self.run_tcpip(&serial);
                     }
                     if ui
+                        .button("Wi-Fi")
+                        .ghost()
+                        .small()
+                        .tooltip("开启端口并连接到当前 Wi-Fi")
+                        .clicked()
+                    {
+                        self.switch_to_wifi(&serial);
+                    }
+                }
+                if online
+                    && ui
                         .button("Scrcpy")
                         .outline()
                         .small()
                         .icon(IconName::PlaySquare)
                         .clicked()
-                    {
-                        self.launch_scrcpy(&serial, Vec::new());
-                    }
+                {
+                    self.launch_scrcpy(&serial, Vec::new());
+                }
+                if show_disconnect
+                    && ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Unlink)
+                        .icon_only()
+                        .danger()
+                        .tooltip("断开连接")
+                        .clicked()
+                {
+                    self.disconnect_device(&serial);
+                }
+                if online {
                     let more = ui
                         .button("")
                         .ghost()
@@ -1238,36 +1266,30 @@ impl AdbTools {
                             self.run_brevent(&serial);
                             ui.close_popover();
                         }
-                        if device.wifi && ui.menu_item("断开连接").clicked() {
-                            let display = format!("adb disconnect {serial}");
-                            self.run_adb(
-                                display,
-                                vec!["disconnect".to_string(), serial.clone()],
-                                Duration::from_secs(10),
-                            );
-                            ui.close_popover();
-                        }
                     });
-                } else if is_history || is_mdns {
-                    if ui.button("Connect").outline().small().clicked() {
-                        self.connect_host(&serial);
+                }
+                if !online {
+                    if is_history || is_mdns {
+                        if ui.button("Connect").outline().small().clicked() {
+                            self.connect_host(&serial);
+                        }
+                        if is_history
+                            && ui
+                                .button("")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Trash)
+                                .icon_only()
+                                .tooltip("从历史里删除")
+                                .clicked()
+                        {
+                            self.remove_history(&serial);
+                        }
+                    } else {
+                        ui.text(device.state.label())
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
                     }
-                    if is_history
-                        && ui
-                            .button("")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .icon_only()
-                            .tooltip("从历史里删除")
-                            .clicked()
-                    {
-                        self.remove_history(&serial);
-                    }
-                } else {
-                    ui.text(device.state.label())
-                        .text_sm()
-                        .text_color(theme.muted_foreground);
                 }
             });
 
