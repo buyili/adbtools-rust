@@ -52,6 +52,9 @@ enum Msg {
     },
 }
 
+/// 二维码能用的时间。手机那边的配对弹窗开太久就失效了，这里给一致的 2 分钟。
+const QR_TTL: Duration = Duration::from_secs(120);
+
 /// 一次二维码配对会话：只有后台线程的识别信息，界面上的东西在 [`QrView`]。
 struct QrSession {
     tag: u64,
@@ -69,6 +72,9 @@ struct QrView {
     status: String,
     error: bool,
     done: bool,
+    /// 二维码到什么时候失效，界面按它显示倒计时。
+    expires_at: Instant,
+    expired: bool,
 }
 
 /// 命令框里的命令会被解析成这几种动作。
@@ -236,6 +242,18 @@ impl AdbTools {
         {
             self.qr_view_until = None;
             self.qr_view = None;
+        }
+        // 二维码到期：停掉后台线程，画面上也换成过期提示（对话框不关，方便直接换一张）。
+        let expired = self
+            .qr_view
+            .as_ref()
+            .is_some_and(|view| !view.done && !view.expired && Instant::now() >= view.expires_at);
+        if expired {
+            if let Some(view) = self.qr_view.as_mut() {
+                view.expired = true;
+                view.status = "二维码已过期，点「重新生成」换一张".to_string();
+            }
+            self.stop_qr_worker();
         }
         let due = self.refresh_due || self.last_refresh.elapsed() > Duration::from_secs(10);
         if due && !self.refreshing {
@@ -933,6 +951,8 @@ impl AdbTools {
             status: "等待手机扫码…".to_string(),
             error: false,
             done: false,
+            expires_at: Instant::now() + QR_TTL,
+            expired: false,
         });
         self.qr_view_until = None;
 
@@ -949,8 +969,8 @@ impl AdbTools {
             };
 
             // 一、等手机扫码后广播配对服务。手机那边扫码到点确定有几十秒延迟，
-            // 这边耐心等 2 分钟。
-            let deadline = Instant::now() + Duration::from_secs(120);
+            // 这边耐心等二维码的整个有效期。
+            let deadline = Instant::now() + QR_TTL;
             let mut address: Option<String> = None;
             while Instant::now() < deadline {
                 if cancel.load(Ordering::Relaxed) {
@@ -968,13 +988,7 @@ impl AdbTools {
                 thread::sleep(Duration::from_millis(700));
             }
             let Some(address) = address else {
-                report(
-                    None,
-                    Some((
-                        false,
-                        "等了 2 分钟没看到手机扫码。二维码可能已经过期，重新生成一张再扫。".to_string(),
-                    )),
-                );
+                // 过期由界面上的倒计时负责提示，这里安静退出。
                 return;
             };
 
@@ -1045,13 +1059,18 @@ impl AdbTools {
         });
     }
 
-    /// 结束当前二维码会话：置取消位，让后台线程下一轮就退出。
-    ///
-    /// 画面（`qr_view`）先留着：弹窗关闭后还要淡出几帧，这几帧内容不能空。
-    fn cancel_qr(&mut self) {
+    /// 只停后台线程，界面上的东西（[`QrView`]）留着。
+    fn stop_qr_worker(&mut self) {
         if let Some(session) = self.qr.take() {
             session.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// 结束当前二维码会话并准备收起对话框：置取消位，让后台线程下一轮就退出。
+    ///
+    /// 画面（`qr_view`）先留着：弹窗关闭后还要淡出几帧，这几帧内容不能空。
+    fn cancel_qr(&mut self) {
+        self.stop_qr_worker();
         if self.qr_view.is_some() && self.qr_view_until.is_none() {
             self.qr_view_until = Some(Instant::now() + Duration::from_millis(800));
         }
@@ -2070,15 +2089,46 @@ impl AdbTools {
                         ui.text("手机：设置 → 开发者选项 → 无线调试 → 使用二维码配对设备")
                             .text_sm()
                             .text_color(theme.muted_foreground);
-                        ui.row().w_fill().justify_center().children(|ui| {
-                            ui.image(&view.image);
-                        });
-                        ui.text(&view.status).text_sm().text_color(if view.error {
-                            theme.danger
-                        } else if view.done {
-                            theme.success
+                        if view.expired {
+                            ui.row().w_fill().justify_center().children(|ui| {
+                                ui.text("二维码已过期")
+                                    .font_semibold()
+                                    .text_color(theme.warning);
+                            });
                         } else {
-                            theme.muted_foreground
+                            ui.row().w_fill().justify_center().children(|ui| {
+                                ui.image(&view.image);
+                            });
+                        }
+                        // 状态一行，右边挂上剩余时间。
+                        let left = Instant::now();
+                        let remaining = view.expires_at.saturating_duration_since(left);
+                        let countdown = format!(
+                            "{}:{:02}",
+                            remaining.as_secs() / 60,
+                            remaining.as_secs() % 60
+                        );
+                        ui.row().w_fill().justify_between().items_center().children(|ui| {
+                            ui.text(&view.status).text_sm().text_color(if view.error {
+                                theme.danger
+                            } else if view.done {
+                                theme.success
+                            } else if view.expired {
+                                theme.warning
+                            } else {
+                                theme.muted_foreground
+                            });
+                            if !view.done && !view.expired {
+                                ui.text(countdown)
+                                    .text_sm()
+                                    .mono()
+                                    .text_color(if remaining.as_secs() <= 20 {
+                                        theme.danger
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .tooltip("二维码剩余有效时间");
+                            }
                         });
                     }
                     None => {
