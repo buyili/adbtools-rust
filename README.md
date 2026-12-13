@@ -16,6 +16,8 @@
 - **命令控制台**：随便写 `adb …` / `scrcpy …` / `shell …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；`Examples` 里有 18 条常用命令，点命令本身直接执行，点行尾的「填入」把它放进输入框（光标停在末尾，改完再按 Execute 或回车）。不需要设备的 `version` / `devices` / `mdns` 不挑设备，`shell …` 那类没选设备时置灰；`shell` 后面的整段原样交给手机端 shell，管道和引号都能用
 - **命令自动补全**：接的是原版那份 43 KB 数据集（202 条命令 + 20 条 adb 子命令 + 59 条权限），外加设备上已安装的包名，四类候选随输入实时出现：命令、`adb` 子命令、`pm grant/revoke` 的权限、`pm enable/disable` 的包名；↑↓ 选、Tab / Enter 填入（光标留在末尾）或直接鼠标点，Esc 收起。`adb shell …` / `adb exec-out …` 之后会自动回到普通 shell 的补全规则
 - **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、窗口与 exe 图标、输出记录可清空
+- **资源管理器右键菜单**：左下角「右键菜单」按钮管 Windows Shell 的「使用 ADBTools 打开」—— 注册在 `HKCU\Software\Classes\*\shell\ADBTools`（对任意文件生效，不需要管理员），`command` 里留 `%1`，点一下就把文件带进待安装列表。已注册但 exe 换了位置会提示「更新」；Debug / Release 用不同 key，两份能共存
+- **单实例**：再从右键菜单打开第二个文件时，新进程把路径转给已在跑的窗口（`127.0.0.1:6665/6666`）后自己退出，老窗口被拉到前台、文件直接入列
 
 ## 构建与运行
 
@@ -88,12 +90,14 @@ adbtools-rust\
 ```
 build.rs       把 assets/app.ico 嵌进 exe 资源段（资源管理器/任务栏图标）
 src/
-├── main.rs      入口、窗口选项、窗口图标、原生标题栏深色适配
+├── main.rs      入口、窗口选项、窗口图标、原生标题栏深色适配、启动参数
 ├── app.rs       全部界面与交互
 ├── adb.rs       adb 命令封装与输出解析（含 base64url 实现）
 ├── scrcpy.rs    scrcpy 参数拼装与启动
 ├── model.rs     Device / 任务 / 配置等数据结构
 ├── qr.rs        扫码配对：生成一次性服务名 / 密码、二维码矩阵转位图
+├── shell_menu.rs  Windows 右键菜单：注册表读写、状态判断、安装/卸载
+├── instance.rs  单实例：端口抢占、文件路径转交给已有窗口
 └── store.rs     settings.ini 读写
 assets/command_examples.json   示例命令（编译期 include_str! 进二进制）
 assets/icon-source.png         图标母版

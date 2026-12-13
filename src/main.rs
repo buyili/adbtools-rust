@@ -5,10 +5,14 @@
 mod adb;
 mod app;
 mod autocomplete;
+mod instance;
 mod qr;
 mod model;
 mod scrcpy;
+mod shell_menu;
 mod store;
+
+use std::path::PathBuf;
 
 use cpui::{Appearance, Bitmap, Options};
 
@@ -34,6 +38,8 @@ mod titlebar {
     unsafe extern "system" {
         fn FindWindowW(class: *const u16, title: *const u16) -> isize;
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
     }
 
     /// 找本进程的 "ADB Tools" 窗口，等它建好再设置。
@@ -90,15 +96,43 @@ mod titlebar {
             }
         });
     }
+
+    /// 把窗口从最小化/后台拉回前台。从右键菜单又打开一个文件时用。
+    pub fn bring_to_front() {
+        std::thread::spawn(|| {
+            let title: Vec<u16> = "ADB Tools\0".encode_utf16().collect();
+            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+            if hwnd != 0 {
+                // SW_RESTORE = 9
+                unsafe {
+                    ShowWindow(hwnd, 9);
+                    SetForegroundWindow(hwnd);
+                }
+            }
+        });
+    }
 }
 
 #[cfg(not(windows))]
 mod titlebar {
     pub fn sync(_dark: bool) {}
     pub fn start() {}
+    pub fn bring_to_front() {}
 }
 
 fn main() -> Result<(), cpui::Error> {
+    // 启动参数里的文件：正常双击没有，从资源管理器右键菜单「使用 ADBTools 打开」带一个。
+    let args: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .collect();
+
+    // 已经有一个窗口在跑就把文件转过去，本进程直接退出（和 Flutter 版一样的单实例）。
+    let Some((initial_files, incoming)) = instance::claim(args) else {
+        return Ok(());
+    };
+
     // 先读一次配置，让窗口一打开就是用户选的主题。
     let appearance = match store::load().theme {
         model::ThemeMode::System => Appearance::System,
@@ -116,5 +150,5 @@ fn main() -> Result<(), cpui::Error> {
     }
 
     titlebar::start();
-    cpui::run(options, app::AdbTools::new())
+    cpui::run(options, app::AdbTools::new(initial_files, incoming))
 }

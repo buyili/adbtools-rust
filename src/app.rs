@@ -16,6 +16,7 @@ use crate::autocomplete::{self, Suggestion};
 use crate::model::*;
 use crate::qr;
 use crate::scrcpy;
+use crate::shell_menu;
 use crate::store;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -162,10 +163,16 @@ pub struct AdbTools {
 
     applied_theme: Option<ThemeMode>,
     toast: Option<(String, bool)>,
+
+    /// 别的实例（右键菜单又开一个文件）转过来的路径。
+    incoming: Receiver<PathBuf>,
+    /// Windows 右键菜单的注册状态，`None` 表示还没查过。
+    shell_menu: Option<shell_menu::State>,
 }
 
 impl AdbTools {
-    pub fn new() -> Self {
+    /// `initial_files`：启动参数带进来的文件；`incoming`：别的实例转过来的路径。
+    pub fn new(initial_files: Vec<PathBuf>, incoming: Receiver<PathBuf>) -> Self {
         let (tx, rx) = channel();
         let cfg = store::load();
         let adb_exe = resolve_tool(&cfg.adb_path, "adb", "tools/platform-tools/adb.exe")
@@ -184,7 +191,7 @@ impl AdbTools {
             mdns: Vec::new(),
             mdns_note: None,
             tasks: Vec::new(),
-            files: Vec::new(),
+            files: initial_files.into_iter().filter(|path| path.is_file()).collect(),
             tx,
             rx,
             waker: None,
@@ -215,6 +222,8 @@ impl AdbTools {
             blur_since: None,
             applied_theme: None,
             toast: None,
+            incoming,
+            shell_menu: None,
         }
     }
 
@@ -265,6 +274,11 @@ impl AdbTools {
                 view.status = "二维码已过期，点「重新生成」换一张".to_string();
             }
             self.stop_qr_worker();
+        }
+        // 别的实例从右键菜单送来的文件。
+        let external: Vec<PathBuf> = self.incoming.try_iter().collect();
+        if !external.is_empty() {
+            self.accept_external(external);
         }
         let due = self.refresh_due || self.last_refresh.elapsed() > Duration::from_secs(10);
         if due && !self.refreshing {
@@ -686,6 +700,28 @@ impl AdbTools {
             if path.is_file() && !self.files.contains(&path) {
                 self.files.push(path);
             }
+        }
+    }
+
+    /// 别的实例送来的文件：排进待安装列表，重复的按原版习惯提示「已存在」。
+    fn accept_external(&mut self, paths: Vec<PathBuf>) {
+        let mut added = 0usize;
+        let mut duplicate = None;
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            if self.files.contains(&path) {
+                duplicate.get_or_insert_with(|| file_name(&path));
+                continue;
+            }
+            self.files.push(path);
+            added += 1;
+        }
+        if added > 0 {
+            self.notice(format!("已加入 {added} 个文件"), false);
+        } else if let Some(name) = duplicate {
+            self.notice(format!("已存在：{name}"), true);
         }
     }
 
@@ -1706,6 +1742,7 @@ impl AdbTools {
                                     .small()
                                     .icon(IconName::Trash)
                                     .icon_only()
+                                    .tooltip("从列表移除")
                                     .clicked()
                                 {
                                     self.files.remove(index);
@@ -2130,6 +2167,30 @@ impl AdbTools {
         ui.separator();
         ui.row().w_fill().justify_between().items_center().children(|ui| {
             ui.row().gap(12).items_center().children(|ui| {
+                // 右键菜单：图标带状态（勾 = 已注册，加号 = 没装），点开是管理对话框。
+                let state = self.shell_menu.get_or_insert_with(shell_menu::status);
+                let installed = state.installed();
+                let icon = if installed {
+                    IconName::Check
+                } else {
+                    IconName::PlusCircle
+                };
+                let tip = if installed {
+                    "已注册「使用 ADBTools 打开」，点击管理"
+                } else {
+                    "在资源管理器右键菜单里添加「使用 ADBTools 打开」"
+                };
+                let clicked = ui
+                    .button("右键菜单")
+                    .icon(icon)
+                    .link()
+                    .small()
+                    .tooltip(tip)
+                    .clicked();
+                if clicked {
+                    self.shell_menu = Some(shell_menu::status());
+                    ui.open_dialog("shell_menu");
+                }
                 let adb_missing = !Path::new(&self.adb.exe).is_file() && which("adb").is_none();
                 if adb_missing {
                     ui.text("找不到 adb").text_sm().text_color(theme.danger);
@@ -2308,6 +2369,102 @@ impl AdbTools {
                 let name = self.rename_buf.clone();
                 self.rename_device(&serial, &name);
             }
+        }
+
+        let menu = shell_menu::current();
+        let menu_exe = shell_menu::exe_path();
+        let menu_state = self.shell_menu.clone().unwrap_or(shell_menu::State::Missing);
+        let mut menu_install = false;
+        let mut menu_remove = false;
+        ui.dialog("shell_menu").title("右键菜单").children(|ui| {
+            let theme = ui.theme();
+            ui.text("在资源管理器里右键任意文件，多一项「使用 ADBTools 打开」")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            for (label, value) in [
+                ("当前构建", menu.mode.to_string()),
+                ("菜单名称", menu.label.to_string()),
+                ("作用范围", "所有文件 (*)".to_string()),
+                ("EXE 路径", menu_exe.clone()),
+                ("注册表", menu.reg_path()),
+            ] {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(label)
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .w(64);
+                    let shown = elide(&value, 48);
+                    let text = ui.text(shown.clone()).text_sm().mono();
+                    if shown != value {
+                        let _ = text.tooltip(&value);
+                    }
+                });
+            }
+            let stale = menu_state.stale(&menu_exe);
+            if menu_state.installed() {
+                let (text, color) = if stale {
+                    ("⚠ 已注册的路径和当前 EXE 不一致，建议更新", theme.warning)
+                } else {
+                    ("✓ 右键菜单已正确注册", theme.success)
+                };
+                ui.text(text).text_sm().text_color(color);
+                if let shell_menu::State::Installed { path: Some(path) } = &menu_state {
+                    if stale {
+                        ui.text(format!("已注册: {path}"))
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                }
+            } else {
+                ui.text("右键菜单还没注册，点下面的「安装」添加")
+                    .text_sm();
+            }
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("Close").outline().clicked() {
+                    ui.close_dialog("shell_menu");
+                }
+                if menu_state.installed() {
+                    if ui
+                        .button(if stale { "更新" } else { "重新注册" })
+                        .outline()
+                        .clicked()
+                    {
+                        menu_install = true;
+                        ui.close_dialog("shell_menu");
+                    }
+                    if ui.button("移除").danger().clicked() {
+                        menu_remove = true;
+                        ui.close_dialog("shell_menu");
+                    }
+                } else if ui.button("安装").primary().clicked() {
+                    menu_install = true;
+                    ui.close_dialog("shell_menu");
+                }
+            });
+        });
+        if menu_install {
+            let ok = shell_menu::install();
+            self.shell_menu = Some(shell_menu::status());
+            self.notice(
+                if ok {
+                    "右键菜单已安装".to_string()
+                } else {
+                    "安装失败：写不进注册表".to_string()
+                },
+                !ok,
+            );
+        }
+        if menu_remove {
+            let ok = shell_menu::uninstall();
+            self.shell_menu = Some(shell_menu::status());
+            self.notice(
+                if ok {
+                    "右键菜单已移除".to_string()
+                } else {
+                    "移除失败".to_string()
+                },
+                !ok,
+            );
         }
 
         ui.dialog("about").title("ADB Tools").children(|ui| {
