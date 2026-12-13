@@ -389,13 +389,12 @@ impl AdbTools {
                     if let Some(id) = self.pending_refresh.take() {
                         self.finish_task(id, raw, true);
                     }
+                    // 选中的设备掉线后就不再算选中，和原版一样（刷新时若找不到就置空）；
+                    // 历史列表里的条目本来也不能选。
                     self.selected = self
                         .selected
                         .take()
-                        .filter(|serial| {
-                            self.connected.iter().any(|d| &d.serial == serial)
-                                || self.cfg.history.iter().any(|d| &d.serial == serial)
-                        });
+                        .filter(|serial| self.connected.iter().any(|d| &d.serial == serial));
                     self.merge_history();
                 }
                 Msg::Mdns(result) => {
@@ -1583,7 +1582,10 @@ impl AdbTools {
                 }
             });
 
-        if response.clicked() {
+        if is_history {
+            // 历史只是「连过的地址」，本身没有设备可操作，点不出选中态。
+            ui.tooltip(&response, "历史记录，点 Connect 连上后才能操作");
+        } else if response.clicked() {
             self.selected = Some(serial);
         }
     }
