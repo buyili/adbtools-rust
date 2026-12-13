@@ -2443,27 +2443,27 @@ impl AdbTools {
             });
         });
         if menu_install {
-            let ok = shell_menu::install();
+            let result = shell_menu::install();
             self.shell_menu = Some(shell_menu::status());
+            let error = result.is_err();
             self.notice(
-                if ok {
-                    "右键菜单已安装".to_string()
-                } else {
-                    "安装失败：写不进注册表".to_string()
+                match &result {
+                    Ok(()) => "右键菜单已安装".to_string(),
+                    Err(reason) => format!("安装失败：{reason}"),
                 },
-                !ok,
+                error,
             );
         }
         if menu_remove {
-            let ok = shell_menu::uninstall();
+            let result = shell_menu::uninstall();
             self.shell_menu = Some(shell_menu::status());
+            let error = result.is_err();
             self.notice(
-                if ok {
-                    "右键菜单已移除".to_string()
-                } else {
-                    "移除失败".to_string()
+                match &result {
+                    Ok(()) => "右键菜单已移除".to_string(),
+                    Err(reason) => format!("移除失败：{reason}"),
                 },
-                !ok,
+                error,
             );
         }
 

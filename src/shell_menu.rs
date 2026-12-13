@@ -11,8 +11,12 @@
 //! | Debug | `ADBTools_Debug` | 使用 ADBTools (Debug) 打开 |
 //! | Release | `ADBTools` | 使用 ADBTools 打开 |
 //!
-//! 原版靠 `reg.exe` 读写，这边直接用 advapi32（`Reg*` 系列），全 Unicode，
-//! 不弹黑框，也不用担心控制台代码页把中文路径弄乱。
+//! 实现走 `reg.exe`，和原版完全一致。直接调 advapi32 也试过，但
+//! `RegCreateKeyExW` 打开已存在的键会莫名返回 ERROR_ACCESS_DENIED（权限其实是够的），
+//! 而原版这套命令行在这台机器上一直是好的，没必要为了「不启子进程」去啃这个问题。
+//! 子进程带 `CREATE_NO_WINDOW`，不会闪黑框。
+
+use std::process::{Command, Stdio};
 
 /// 当前构建模式对应的 key 与文案，和一个展示用的完整注册表路径。
 pub struct Menu {
@@ -39,22 +43,17 @@ pub const fn current() -> Menu {
 }
 
 impl Menu {
-    /// 相对 HKCU 的子键路径。
-    fn sub(&self) -> String {
-        format!("Software\\Classes\\*\\shell\\{}", self.key)
-    }
-
-    fn command_sub(&self) -> String {
-        format!("{}\\command", self.sub())
-    }
-
-    fn icon_sub(&self) -> String {
-        format!("{}\\Icon", self.sub())
-    }
-
-    /// 注册表根路径（带 `HKEY_CURRENT_USER\` 前缀），对话框里展示。
+    /// 注册表根路径（带 `HKEY_CURRENT_USER\` 前缀）。
     pub fn reg_path(&self) -> String {
-        format!("HKEY_CURRENT_USER\\{}", self.sub())
+        format!("HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\{}", self.key)
+    }
+
+    fn command_path(&self) -> String {
+        format!("{}\\command", self.reg_path())
+    }
+
+    fn icon_path(&self) -> String {
+        format!("{}\\Icon", self.reg_path())
     }
 }
 
@@ -91,208 +90,162 @@ pub fn exe_path() -> String {
 /// 查当前构建模式菜单项的注册状态。
 pub fn status() -> State {
     let menu = current();
-    imp::query(&menu.command_sub())
+    if let Some(command) = read_default(&menu.command_path()) {
+        return State::Installed {
+            path: quoted_path(&command),
+        };
+    }
+    // command 没读到，但键本身在（例如只写了显示名）也算装了。
+    if read_default(&menu.reg_path()).is_some() {
+        return State::Installed { path: None };
+    }
+    State::Missing
 }
 
-/// 注册（或更新）菜单项。返回是否成功。
-pub fn install() -> bool {
+/// 注册（或更新）菜单项。失败时带上出错的子键和 reg.exe 的原话。
+pub fn install() -> Result<(), String> {
     let menu = current();
     let exe = exe_path();
     // 三层：菜单项本身（默认值 = 显示文字）、Icon 子键、command 子键。
-    imp::write(&menu.sub(), menu.label)
-        && imp::write(&menu.icon_sub(), &format!("\"{exe}\""))
-        && imp::write(&menu.command_sub(), &format!("\"{exe}\" \"%1\""))
+    for (key, value) in [
+        (menu.reg_path(), menu.label.to_string()),
+        (menu.icon_path(), format!("\"{exe}\"")),
+        (menu.command_path(), format!("\"{exe}\" \"%1\"")),
+    ] {
+        add_default(&key, &value).map_err(|err| format!("{key}：{err}"))?;
+    }
+    Ok(())
 }
 
-/// 删掉整棵菜单项子树。返回是否成功。
-pub fn uninstall() -> bool {
-    imp::delete(&current().sub())
+/// 删掉整棵菜单项子树。
+pub fn uninstall() -> Result<(), String> {
+    let menu = current();
+    let (code, output) = run_reg(&["delete", &menu.reg_path(), "/f"]);
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("reg delete 退出码 {code}：{}", output.trim()))
+    }
 }
 
+/// 写一个子键的默认值。
+fn add_default(key: &str, value: &str) -> Result<(), String> {
+    let (code, output) = run_reg(&["add", key, "/ve", "/t", "REG_SZ", "/d", value, "/f"]);
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("reg add 退出码 {code}：{}", output.trim()))
+    }
+}
+
+/// 读一个子键的默认值；键或值不存在返回 `None`。
+fn read_default(key: &str) -> Option<String> {
+    let (code, output) = run_reg(&["query", key, "/ve"]);
+    if code != 0 {
+        return None;
+    }
+    // 输出形如：
+    //   HKEY_CURRENT_USER\...\command
+    //       (默认)    REG_SZ    "C:\path\app.exe" "%1"
+    for line in output.lines() {
+        if let Some(index) = line.find("REG_SZ") {
+            let value = line[index + "REG_SZ".len()..].trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// `"C:\path\app.exe" "%1"` → `C:\path\app.exe`。
+fn quoted_path(command: &str) -> Option<String> {
+    if let Some(start) = command.find('"') {
+        let rest = &command[start + 1..];
+        if let Some(end) = rest.find('"') {
+            return Some(rest[..end].to_string());
+        }
+        return None;
+    }
+    // 没带引号（路径里没空格的老记录），取第一个空格前。
+    command
+        .split_whitespace()
+        .next()
+        .map(|path| path.to_string())
+}
+
+/// 跑一次 `reg.exe`，返回 (退出码, 合并后的输出)。不弹黑框。
+fn run_reg(args: &[&str]) -> (i32, String) {
+    let mut command = Command::new("reg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let spawned = command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output();
+    match spawned {
+        Ok(out) => {
+            let code = out.status.code().unwrap_or(-1);
+            let mut text = decode(&out.stdout);
+            text.push_str(&decode(&out.stderr));
+            (code, text)
+        }
+        Err(err) => (-1, format!("无法运行 reg.exe：{err}")),
+    }
+}
+
+/// `reg.exe` 按控制台代码页输出（中文系统是 GBK），直接当 UTF-8 读会把中文路径读成乱码，
+/// 路径比较就不准了。这里按 ANSI 代码页转成 UTF-16。
 #[cfg(windows)]
-mod imp {
-    use super::State;
-    use std::ffi::{c_void, OsStr};
-    use std::os::windows::ffi::OsStrExt;
-
-    /// `HKEY_CURRENT_USER`：`(HKEY)(LONG)0x80000001`，要符号扩展，不能写成正整数。
-    const HKEY_CURRENT_USER: isize = -2_147_483_647;
-    const KEY_READ: u32 = 0x20_0019;
-    const REG_SZ: u32 = 1;
-
-    #[link(name = "advapi32")]
+fn decode(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn RegOpenKeyExW(
-            hkey: isize,
-            sub: *const u16,
-            options: u32,
-            sam: u32,
-            out: *mut isize,
+        fn MultiByteToWideChar(
+            code_page: u32,
+            flags: u32,
+            text: *const u8,
+            text_len: i32,
+            out: *mut u16,
+            out_len: i32,
         ) -> i32;
-        fn RegCreateKeyExW(
-            hkey: isize,
-            sub: *const u16,
-            reserved: u32,
-            class: *const u16,
-            options: u32,
-            sam: u32,
-            attrs: *const c_void,
-            out: *mut isize,
-            disposition: *mut u32,
-        ) -> i32;
-        fn RegSetValueExW(
-            hkey: isize,
-            name: *const u16,
-            reserved: u32,
-            ty: u32,
-            data: *const u8,
-            len: u32,
-        ) -> i32;
-        fn RegQueryValueExW(
-            hkey: isize,
-            name: *const u16,
-            reserved: *mut u32,
-            ty: *mut u32,
-            data: *mut u8,
-            len: *mut u32,
-        ) -> i32;
-        fn RegDeleteTreeW(hkey: isize, sub: *const u16) -> i32;
-        fn RegCloseKey(hkey: isize) -> i32;
     }
-
-    fn wide(text: &str) -> Vec<u16> {
-        OsStr::new(text)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    /// 注册表的「默认值」名字是空串。
-    const DEFAULT_NAME: [u16; 1] = [0];
-
-    /// 写某个子键的默认值（REG_SZ）。
-    pub fn write(sub: &str, value: &str) -> bool {
-        unsafe {
-            let mut hkey: isize = 0;
-            let rc = RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                wide(sub).as_ptr(),
-                0,
-                std::ptr::null(),
-                0,
-                KEY_READ | 0x0006, // READ | SET_VALUE | CREATE_SUB_KEY
-                std::ptr::null(),
-                &mut hkey,
-                std::ptr::null_mut(),
-            );
-            if rc != 0 {
-                return false;
-            }
-            let units: Vec<u16> = OsStr::new(value)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let bytes =
-                std::slice::from_raw_parts(units.as_ptr() as *const u8, units.len() * 2);
-            let rc = RegSetValueExW(
-                hkey,
-                DEFAULT_NAME.as_ptr(),
-                0,
-                REG_SZ,
-                bytes.as_ptr(),
-                bytes.len() as u32,
-            );
-            RegCloseKey(hkey);
-            rc == 0
+    unsafe {
+        // CP_ACP = 0：跟随系统当前 ANSI 代码页
+        let need = MultiByteToWideChar(
+            0,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            std::ptr::null_mut(),
+            0,
+        );
+        if need <= 0 {
+            return String::from_utf8_lossy(bytes).into_owned();
         }
-    }
-
-    /// 读某个子键的默认值（REG_SZ）。
-    fn read(sub: &str) -> Option<String> {
-        unsafe {
-            let mut hkey: isize = 0;
-            if RegOpenKeyExW(HKEY_CURRENT_USER, wide(sub).as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-                return None;
-            }
-            let mut len = 0u32;
-            let mut ty = 0u32;
-            if RegQueryValueExW(
-                hkey,
-                DEFAULT_NAME.as_ptr(),
-                std::ptr::null_mut(),
-                &mut ty,
-                std::ptr::null_mut(),
-                &mut len,
-            ) != 0
-            {
-                RegCloseKey(hkey);
-                return None;
-            }
-            let mut buf = vec![0u8; len as usize + 2];
-            let mut got = len;
-            if RegQueryValueExW(
-                hkey,
-                DEFAULT_NAME.as_ptr(),
-                std::ptr::null_mut(),
-                &mut ty,
-                buf.as_mut_ptr(),
-                &mut got,
-            ) != 0
-            {
-                RegCloseKey(hkey);
-                return None;
-            }
-            RegCloseKey(hkey);
-            let units: Vec<u16> = buf[..got as usize]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                .collect();
-            let text = String::from_utf16_lossy(&units);
-            let text = text.trim_end_matches('\0').trim();
-            (!text.is_empty()).then(|| text.to_string())
-        }
-    }
-
-    pub fn delete(sub: &str) -> bool {
-        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(sub).as_ptr()) == 0 }
-    }
-
-    /// 键在就是装了；再顺带读一下 command 里的 exe，判断要不要更新。
-    pub fn query(command_sub: &str) -> State {
-        if read(command_sub).is_none() {
-            // command 没读到，但键可能存在（例如只写了显示名）。再看一眼父键。
-            let parent = command_sub.trim_end_matches("\\command");
-            if read(parent).is_some() {
-                return State::Installed { path: None };
-            }
-            return State::Missing;
-        }
-        let path = read(command_sub).and_then(|cmd| {
-            // `"C:\path\adbtools-rust.exe" "%1"` → 取第一个引号里的部分。
-            let start = cmd.find('"')?;
-            let rest = &cmd[start + 1..];
-            let end = rest.find('"')?;
-            Some(rest[..end].to_string())
-        });
-        State::Installed { path }
+        let mut buf = vec![0u16; need as usize];
+        let got = MultiByteToWideChar(
+            0,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            buf.as_mut_ptr(),
+            need,
+        );
+        String::from_utf16_lossy(&buf[..got.max(0) as usize])
     }
 }
 
 #[cfg(not(windows))]
-mod imp {
-    use super::State;
-
-    pub fn write(_sub: &str, _value: &str) -> bool {
-        false
-    }
-
-    pub fn delete(_sub: &str) -> bool {
-        false
-    }
-
-    pub fn query(_command_sub: &str) -> State {
-        State::Missing
-    }
+fn decode(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[cfg(test)]
@@ -304,7 +257,9 @@ mod tests {
         let menu = current();
         assert!(menu.key.starts_with("ADBTools"));
         assert!(menu.label.contains("使用 ADBTools"));
-        assert!(menu.reg_path().contains("Software\\Classes\\*\\shell\\"));
+        assert!(menu
+            .reg_path()
+            .starts_with("HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\"));
     }
 
     #[test]
@@ -316,5 +271,16 @@ mod tests {
         assert!(!state.stale("c:\\app\\adbtools.exe"));
         assert!(state.stale("C:\\Other\\ADBTools.exe"));
         assert!(!State::Missing.stale("whatever"));
+    }
+
+    #[test]
+    fn quoted_path_takes_the_exe() {
+        assert_eq!(
+            quoted_path("\"C:\\Program Files\\x\\a.exe\" \"%1\"").as_deref(),
+            Some("C:\\Program Files\\x\\a.exe")
+        );
+        // 老记录没引号
+        assert_eq!(quoted_path("C:\\a\\b.exe %1").as_deref(), Some("C:\\a\\b.exe"));
+        assert_eq!(quoted_path("\"broken"), None);
     }
 }
