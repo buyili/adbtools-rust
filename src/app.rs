@@ -2176,9 +2176,9 @@ impl AdbTools {
                     IconName::PlusCircle
                 };
                 let tip = if installed {
-                    "已注册「使用 ADBTools 打开」，点击管理"
+                    "已注册「使用 ADBTools (Rust) 打开」，点击管理"
                 } else {
-                    "在资源管理器右键菜单里添加「使用 ADBTools 打开」"
+                    "在资源管理器右键菜单里添加「使用 ADBTools (Rust) 打开」"
                 };
                 let clicked = ui
                     .button("右键菜单")
@@ -2378,7 +2378,7 @@ impl AdbTools {
         let mut menu_remove = false;
         ui.dialog("shell_menu").title("右键菜单").children(|ui| {
             let theme = ui.theme();
-            ui.text("在资源管理器里右键任意文件，多一项「使用 ADBTools 打开」")
+            ui.text("在资源管理器里右键任意文件，多一项「使用 ADBTools (Rust) 打开」")
                 .text_sm()
                 .text_color(theme.muted_foreground);
             for (label, value) in [

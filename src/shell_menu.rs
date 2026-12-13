@@ -4,12 +4,13 @@
 //! `HKCU\Software\Classes\*\shell\<key>`（对所有文件类型生效，写 HKCU 不需要管理员权限），
 //! `command` 里留 `%1`，Shell 会把被右键的文件路径替换进去，程序启动后直接进待安装列表。
 //!
-//! Debug 与 Release 用**不同的注册表 key**，能共存、不会互相覆盖：
+//! Debug 与 Release 用**不同的注册表 key**，能共存、不会互相覆盖；前缀 `ADBToolsRust`
+//! 把本项目与 Flutter 版（`ADBTools` / `ADBTools_Debug`）彻底分开，两边各装各的，互不干扰：
 //!
 //! | 构建 | key | 菜单文案 |
 //! | --- | --- | --- |
-//! | Debug | `ADBTools_Debug` | 使用 ADBTools (Debug) 打开 |
-//! | Release | `ADBTools` | 使用 ADBTools 打开 |
+//! | Debug | `ADBToolsRust_Debug` | 使用 ADBTools (Rust Debug) 打开 |
+//! | Release | `ADBToolsRust` | 使用 ADBTools (Rust) 打开 |
 //!
 //! 实现走 `reg.exe`，和原版完全一致。直接调 advapi32 也试过，但
 //! `RegCreateKeyExW` 打开已存在的键会莫名返回 ERROR_ACCESS_DENIED（权限其实是够的），
@@ -29,14 +30,14 @@ pub struct Menu {
 pub const fn current() -> Menu {
     if cfg!(debug_assertions) {
         Menu {
-            key: "ADBTools_Debug",
-            label: "使用 ADBTools (Debug) 打开",
+            key: "ADBToolsRust_Debug",
+            label: "使用 ADBTools (Rust Debug) 打开",
             mode: "Debug",
         }
     } else {
         Menu {
-            key: "ADBTools",
-            label: "使用 ADBTools 打开",
+            key: "ADBToolsRust",
+            label: "使用 ADBTools (Rust) 打开",
             mode: "Release",
         }
     }
@@ -255,11 +256,17 @@ mod tests {
     #[test]
     fn debug_and_release_use_different_keys() {
         let menu = current();
-        assert!(menu.key.starts_with("ADBTools"));
+        // 与 Flutter 版分开：一律挂 ADBToolsRust 前缀，不碰 ADBTools / ADBTools_Debug。
+        assert!(menu.key.starts_with("ADBToolsRust"));
         assert!(menu.label.contains("使用 ADBTools"));
         assert!(menu
             .reg_path()
-            .starts_with("HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\"));
+            .starts_with("HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\ADBToolsRust"));
+        if cfg!(debug_assertions) {
+            assert_eq!(menu.key, "ADBToolsRust_Debug");
+        } else {
+            assert_eq!(menu.key, "ADBToolsRust");
+        }
     }
 
     #[test]
