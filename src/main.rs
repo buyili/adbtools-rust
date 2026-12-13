@@ -4,6 +4,7 @@
 
 mod adb;
 mod app;
+mod autocomplete;
 mod model;
 mod scrcpy;
 mod store;

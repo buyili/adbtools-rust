@@ -12,6 +12,7 @@
 - **scrcpy 投屏**：码率 1–128 Mbps、关屏、显示触控、保持唤醒四个选项，参数拼好后脱离进程启动，输出实时回填
 - **APK 安装 / 文件推送**：拖拽文件到窗口或点选文件，安装走 `adb install -r`，推送走 `adb push --sync` 到 `/sdcard/ADBTools/`
 - **命令控制台**：随便写 `adb …` / `scrcpy …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；内置 60+ 条示例命令
+- **命令自动补全**：接的是原版那份 43 KB 数据集（202 条命令 + 20 条 adb 子命令 + 59 条权限），外加设备上已安装的包名，四类候选随输入实时出现：命令、`adb` 子命令、`pm grant/revoke` 的权限、`pm enable/disable` 的包名；↑↓ 选、Tab / Enter 填入（光标留在末尾）或直接鼠标点，Esc 收起。`adb shell …` / `adb exec-out …` 之后会自动回到普通 shell 的补全规则
 - **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、输出记录可清空
 
 ## 构建与运行
@@ -80,6 +81,6 @@ dist/                          打包好的绿色版
 
 ## 和 Flutter 版的差异
 
-- 原版基于 43 KB 数据集做的 shell 命令自动补全没有移植，改成 `Examples` 弹层列出常用命令
+- 原版的自动补全数据（`assets/ashell_autocomplete_data.json`）原样搬过来了，但补全逻辑按 cpui 的输入框重写：候选面板是自己画的（两行式：命令 + 英文说明），原版那套 Flutter 组件没有对应物
 - 原版 About 里拉 GitHub API 的 release history 需要联网，这里换成纯本地的功能列表
 - 其它功能一一对应，配置从 `shared_preferences` 换成本地的 ini 文件

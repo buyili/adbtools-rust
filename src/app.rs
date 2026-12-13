@@ -1,5 +1,6 @@
 //! 主界面：左侧设备与文件，右侧 scrcpy 选项与命令控制台。
 
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use cpui::*;
 
 use crate::adb::{self, Adb, Out};
+use crate::autocomplete::{self, Suggestion};
 use crate::model::*;
 use crate::scrcpy;
 use crate::store;
@@ -23,6 +25,10 @@ enum Msg {
         raw: String,
     },
     Mdns(Result<Vec<adb::MdnsService>, String>),
+    Packages {
+        serial: String,
+        list: Vec<String>,
+    },
     Done {
         id: u64,
         output: String,
@@ -91,6 +97,17 @@ pub struct AdbTools {
     install_after_pick: bool,
     push_after_pick: bool,
 
+    /// 选中的设备上装了哪些应用，key 是 serial，给包名补全用。
+    packages: HashMap<String, Vec<String>>,
+    pkg_requests: HashSet<String>,
+    /// 补全候选里上下键选中的第几条。
+    hint_pick: usize,
+    /// 按 Esc 或者刚接受过候选时，把这一份输入对应的补全暂时收起来。
+    hint_hidden: Option<String>,
+    /// 命令输入框从什么时候开始没焦点。cpui 里 Esc 会把焦点清掉，靠它收起候选；
+    /// 但点候选那一瞬间也会失焦，所以超过一小会儿才算真的收起，免得把点击吞掉。
+    blur_since: Option<Instant>,
+
     applied_theme: Option<ThemeMode>,
     toast: Option<(String, bool)>,
 }
@@ -132,6 +149,11 @@ impl AdbTools {
             rename_buf: String::new(),
             install_after_pick: false,
             push_after_pick: false,
+            packages: HashMap::new(),
+            pkg_requests: HashSet::new(),
+            hint_pick: 0,
+            hint_hidden: None,
+            blur_since: None,
             applied_theme: None,
             toast: None,
         }
@@ -150,7 +172,32 @@ impl AdbTools {
         if self.last_scan.elapsed() > Duration::from_secs(30) && !self.scanning {
             self.scan_mdns();
         }
+        self.load_packages();
         ui.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// 选中设备后拉一次它的应用列表，包名补全要用。
+    fn load_packages(&mut self) {
+        let Some(serial) = self.selected.clone() else {
+            return;
+        };
+        let online = self
+            .connected
+            .iter()
+            .any(|device| device.serial == serial && device.state == DevState::Device);
+        if !online || self.packages.contains_key(&serial) || self.pkg_requests.contains(&serial) {
+            return;
+        }
+        self.pkg_requests.insert(serial.clone());
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let list = adb.packages(&serial);
+            let _ = tx.send(Msg::Packages { serial, list });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
     }
 
     fn refresh(&mut self, explicit: bool) {
@@ -288,6 +335,10 @@ impl AdbTools {
                             self.mdns.clear();
                         }
                     }
+                }
+                Msg::Packages { serial, list } => {
+                    self.pkg_requests.remove(&serial);
+                    self.packages.insert(serial, list);
                 }
                 Msg::Done { id, output, ok } => {
                     self.finish_task(id, output, ok);
@@ -1432,15 +1483,55 @@ impl AdbTools {
                     .border(1.0, theme.border),
             )
             .children(|ui| {
-                if ui
+                let hints = self.hints();
+                let mut accept: Option<usize> = None;
+                // 有候选时先把上/下/回车/Tab/Esc 抢过来，别让输入框和 Execute 吃掉。
+                if !hints.is_empty() {
+                    let last = hints.len() - 1;
+                    if ui.take_key(Key::Down) {
+                        self.hint_pick = (self.hint_pick + 1).min(last);
+                    }
+                    if ui.take_key(Key::Up) {
+                        self.hint_pick = self.hint_pick.saturating_sub(1);
+                    }
+                    if ui.take_key(Key::Escape) {
+                        self.hint_hidden = Some(self.cmd.clone());
+                    }
+                    if ui.take_key(Key::Enter) || ui.take_key(Key::Tab) {
+                        accept = Some(self.hint_pick.min(last));
+                    }
+                }
+                let input = ui
                     .textarea(&mut self.cmd)
                     .multiline(2)
                     .mono()
                     .w_fill()
                     .placeholder("adb shell pm list packages")
-                    .submitted()
-                {
+                    .response();
+                if input.submitted() {
                     self.execute_command();
+                }
+                // cpui 里按 Esc 会把焦点从输入框上清掉，把它当成「收起候选」；
+                // 但点候选的一瞬间也会失焦，所以延迟一点再收起，别把点击吞了。
+                if input.focused() {
+                    self.blur_since = None;
+                } else if self.blur_since.is_none() {
+                    self.blur_since = Some(Instant::now());
+                }
+                if !hints.is_empty() {
+                    accept = accept.or_else(|| self.hint_list(ui, &hints));
+                }
+                if let Some(index) = accept {
+                    // 走 cpui 的替换接口，光标会自动落到末尾，接着往下敲就行。
+                    let text = autocomplete::apply(&self.cmd, &hints[index]);
+                    let range = 0..self.cmd.len();
+                    ui.replace_text(&input, range, &text);
+                    // 鼠标点候选会把焦点送到窗口上，补回输入框才好接着打字。
+                    ui.focus(&input);
+                    self.hint_hidden = Some(text);
+                    self.hint_pick = 0;
+                    // 让下一帧立刻重画，候选列表跟着收起。
+                    ui.request_repaint();
                 }
                 ui.text(self.preview_text())
                     .text_sm()
@@ -1517,6 +1608,103 @@ impl AdbTools {
                 });
             });
         });
+    }
+
+    /// 当前输入对应的补全候选；刚按过 Esc 或刚接受过候选就先不弹。
+    fn hints(&mut self) -> Vec<Suggestion> {
+        // 输入框没焦点（比如刚按了 Esc）就收起候选；给点缓冲，别吞掉点候选的那一下。
+        if self
+            .blur_since
+            .is_some_and(|since| since.elapsed() > Duration::from_millis(150))
+        {
+            // 是 Esc 收起的：把这一份输入的候选压住，接着敲字时自然重新提示。
+            if !self.cmd.is_empty() {
+                self.hint_hidden = Some(self.cmd.clone());
+            }
+            return Vec::new();
+        }
+        if self.hint_hidden.as_deref() == Some(self.cmd.as_str()) {
+            return Vec::new();
+        }
+        let packages = self
+            .selected
+            .as_ref()
+            .and_then(|serial| self.packages.get(serial))
+            .cloned()
+            .unwrap_or_default();
+        let hints = autocomplete::suggest(&self.cmd, &packages);
+        if self.hint_pick >= hints.len() {
+            self.hint_pick = 0;
+        }
+        hints
+    }
+
+    /// 候选列表：命令行 + 说明，最多露 6 行，可滚动、可点。返回被点中的下标。
+    fn hint_list(&mut self, ui: &mut Ui<'_>, hints: &[Suggestion]) -> Option<usize> {
+        let theme = ui.theme();
+        let pick = self.hint_pick.min(hints.len().saturating_sub(1));
+        let mut chosen = None;
+        ui.container(
+            Style::column()
+                .w_fill()
+                .gap(4)
+                .p(4)
+                .bg(theme.background)
+                .rounded(theme.radius_sm)
+                .border(1.0, theme.border),
+        )
+        .children(|ui| {
+            let rows = hints.len().min(5) as f32;
+            // 命令候选是两行（命令 + 说明），包名/权限只有一行，行高跟着收一收。
+            let row_h = if hints[0].desc.is_empty() { 28.0 } else { 40.0 };
+            ui.scroll().w_fill().h(rows * row_h).children(|ui| {
+                ui.column().w_fill().gap(2).children(|ui| {
+                    for (index, hint) in hints.iter().enumerate() {
+                        let (_, response) = ui
+                            .container(
+                                Style::column()
+                                    .w_fill()
+                                    .items_start()
+                                    .gap(1)
+                                    .px(6)
+                                    .py(4)
+                                    .rounded(theme.radius_sm)
+                                    .bg(if index == pick {
+                                        theme.selection
+                                    } else {
+                                        theme.background.alpha(0.0)
+                                    }),
+                            )
+                            .children_with_response(|ui| {
+                                ui.text(&hint.text)
+                                    .text_sm()
+                                    .mono()
+                                    .w_fill()
+                                    .truncate();
+                                if !hint.desc.is_empty() {
+                                    ui.text(&hint.desc)
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .w_fill()
+                                        .truncate();
+                                }
+                            });
+                        if response.clicked() {
+                            chosen = Some(index);
+                        }
+                    }
+                });
+            });
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text(format!("{} 条 {} 候选", hints.len(), hints[0].kind.label()))
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                ui.text("上下键选择 · Tab/Enter 补全 · Esc 收起")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+            });
+        });
+        chosen
     }
 
     fn task_view(&mut self, ui: &mut Ui<'_>, task: &CmdTask) {
@@ -1773,8 +1961,7 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(
 }
 
 /// `192.168.1.7:5555` → `192.168.1.7`，用来判断 mDNS 条目和已连设备是不是同一台。
-fn host_of(serial: &str) -> String {
-    serial
+fn host_of(serial: &str) -> String {    serial
         .rsplit_once(':')
         .map(|(host, _)| host.to_string())
         .unwrap_or_else(|| serial.to_string())

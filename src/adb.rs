@@ -157,6 +157,24 @@ impl Adb {
         self.run(&["-s", serial, "shell", script])
     }
 
+    /// 设备上已安装的包名，给命令补全用。
+    pub fn packages(&self, serial: &str) -> Vec<String> {
+        let out = self.run_timeout(
+            &["-s", serial, "shell", "pm", "list", "packages"],
+            Duration::from_secs(20),
+        );
+        let mut list: Vec<String> = out
+            .stdout
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("package:"))
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        list.sort();
+        list.dedup();
+        list
+    }
+
     /// `adb devices -l`，返回设备列表和原始输出。
     pub fn list_devices(&self) -> (Vec<Device>, String) {
         let out = self.run(&["devices", "-l"]);
