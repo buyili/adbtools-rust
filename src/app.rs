@@ -2385,20 +2385,20 @@ impl AdbTools {
                 ("当前构建", menu.mode.to_string()),
                 ("菜单名称", menu.label.to_string()),
                 ("作用范围", "所有文件 (*)".to_string()),
-                ("EXE 路径", menu_exe.clone()),
-                ("注册表", menu.reg_path()),
             ] {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text(label)
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .w(64);
-                    let shown = elide(&value, 48);
-                    let text = ui.text(shown.clone()).text_sm().mono();
-                    if shown != value {
-                        let _ = text.tooltip(&value);
-                    }
+                    ui.text(value).text_sm().mono();
                 });
+            }
+            // 路径太长，对话框一行放不下：标签自己一行，值另起一行铺满宽度折行显示，
+            // 既不截断也能选中复制。
+            for (label, value) in [("EXE 路径", menu_exe.clone()), ("注册表", menu.reg_path())] {
+                ui.text(label).text_sm().text_color(theme.muted_foreground);
+                ui.text(value).text_sm().mono().w_fill().selectable();
             }
             let stale = menu_state.stale(&menu_exe);
             if menu_state.installed() {
@@ -2410,8 +2410,14 @@ impl AdbTools {
                 ui.text(text).text_sm().text_color(color);
                 if let shell_menu::State::Installed { path: Some(path) } = &menu_state {
                     if stale {
-                        ui.text(format!("已注册: {path}"))
+                        ui.text("已注册的 EXE")
                             .text_sm()
+                            .text_color(theme.muted_foreground);
+                        ui.text(path.clone())
+                            .text_sm()
+                            .mono()
+                            .w_fill()
+                            .selectable()
                             .text_color(theme.muted_foreground);
                     }
                 }
