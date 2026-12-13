@@ -1,0 +1,1873 @@
+//! 主界面：左侧设备与文件，右侧 scrcpy 选项与命令控制台。
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::OnceLock;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cpui::*;
+
+use crate::adb::{self, Adb, Out};
+use crate::model::*;
+use crate::scrcpy;
+use crate::store;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 后台线程回传的消息。
+enum Msg {
+    Devices {
+        devices: Vec<Device>,
+        raw: String,
+    },
+    Mdns(Result<Vec<adb::MdnsService>, String>),
+    Done {
+        id: u64,
+        output: String,
+        ok: bool,
+    },
+    Line {
+        id: u64,
+        line: String,
+    },
+    Exit {
+        id: u64,
+        ok: bool,
+    },
+}
+
+/// 命令框里的命令会被解析成这几种动作。
+enum Action {
+    Adb(Vec<String>),
+    Scrcpy(Vec<String>),
+    Install(String),
+    Push(String),
+    Shizuku,
+    Brevent,
+    Tcpip,
+}
+
+struct Resolved {
+    action: Action,
+    display: String,
+}
+
+pub struct AdbTools {
+    cfg: Config,
+    adb: Adb,
+    scrcpy_exe: Option<String>,
+
+    ip: String,
+    port: String,
+    cmd: String,
+    selected: Option<String>,
+
+    connected: Vec<Device>,
+    mdns: Vec<Device>,
+    mdns_note: Option<String>,
+
+    tasks: Vec<CmdTask>,
+    files: Vec<PathBuf>,
+
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    waker: Option<Waker>,
+    next_id: u64,
+    pending_refresh: Option<u64>,
+
+    refreshing: bool,
+    scanning: bool,
+    last_refresh: Instant,
+    last_scan: Instant,
+    refresh_due: bool,
+
+    pair_ip: String,
+    pair_code: String,
+    rename_serial: Option<String>,
+    rename_buf: String,
+
+    install_after_pick: bool,
+    push_after_pick: bool,
+
+    applied_theme: Option<ThemeMode>,
+    toast: Option<(String, bool)>,
+}
+
+impl AdbTools {
+    pub fn new() -> Self {
+        let (tx, rx) = channel();
+        let cfg = store::load();
+        let adb_exe = resolve_tool(&cfg.adb_path, "adb", "tools/platform-tools/adb.exe")
+            .unwrap_or_else(|| "adb".to_string());
+        let scrcpy_exe = resolve_tool(&cfg.scrcpy_path, "scrcpy", "tools/scrcpy/scrcpy.exe");
+
+        Self {
+            adb: Adb::new(adb_exe),
+            scrcpy_exe,
+            cfg,
+            ip: String::new(),
+            port: String::new(),
+            cmd: String::new(),
+            selected: None,
+            connected: Vec::new(),
+            mdns: Vec::new(),
+            mdns_note: None,
+            tasks: Vec::new(),
+            files: Vec::new(),
+            tx,
+            rx,
+            waker: None,
+            next_id: 0,
+            pending_refresh: None,
+            refreshing: false,
+            scanning: false,
+            last_refresh: Instant::now() - Duration::from_secs(60),
+            last_scan: Instant::now() - Duration::from_secs(60),
+            refresh_due: false,
+            pair_ip: String::new(),
+            pair_code: String::new(),
+            rename_serial: None,
+            rename_buf: String::new(),
+            install_after_pick: false,
+            push_after_pick: false,
+            applied_theme: None,
+            toast: None,
+        }
+    }
+
+    fn notice(&mut self, text: impl Into<String>, error: bool) {
+        self.toast = Some((text.into(), error));
+    }
+
+    fn tick(&mut self, ui: &mut Ui<'_>) {
+        self.waker = Some(ui.waker());
+        let due = self.refresh_due || self.last_refresh.elapsed() > Duration::from_secs(10);
+        if due && !self.refreshing {
+            self.refresh(false);
+        }
+        if self.last_scan.elapsed() > Duration::from_secs(30) && !self.scanning {
+            self.scan_mdns();
+        }
+        ui.request_repaint_after(Duration::from_millis(500));
+    }
+
+    fn refresh(&mut self, explicit: bool) {
+        self.refreshing = true;
+        self.refresh_due = false;
+        self.last_refresh = Instant::now();
+        if explicit {
+            let id = self.push_task("adb devices -l".to_string());
+            self.pending_refresh = Some(id);
+        }
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let (mut devices, raw) = adb.list_devices();
+            for device in devices.iter_mut().filter(|d| d.connected) {
+                adb.enrich(device);
+            }
+            let _ = tx.send(Msg::Devices {
+                devices,
+                raw,
+            });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn scan_mdns(&mut self) {
+        self.scanning = true;
+        self.last_scan = Instant::now();
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let result = adb.mdns();
+            let _ = tx.send(Msg::Mdns(result));
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn push_task(&mut self, cmd: String) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.tasks.push(CmdTask {
+            id,
+            cmd,
+            output: String::new(),
+            status: TaskStatus::Running,
+        });
+        if self.tasks.len() > 200 {
+            self.tasks.remove(0);
+        }
+        id
+    }
+
+    fn finish_task(&mut self, id: u64, output: String, ok: bool) {
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+            task.output = output;
+            task.status = if ok { TaskStatus::Ok } else { TaskStatus::Failed };
+        }
+    }
+
+    fn run_adb(&mut self, display: String, args: Vec<String>, timeout: Duration) {
+        let id = self.push_task(display);
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let out = adb.run_timeout(&refs, timeout);
+            let _ = tx.send(Msg::Done {
+                id,
+                output: out.text(),
+                ok: !out.failed(),
+            });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn pump(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Devices { devices, raw } => {
+                    self.refreshing = false;
+                    self.connected = devices;
+                    if let Some(id) = self.pending_refresh.take() {
+                        self.finish_task(id, raw, true);
+                    }
+                    self.selected = self
+                        .selected
+                        .take()
+                        .filter(|serial| {
+                            self.connected.iter().any(|d| &d.serial == serial)
+                                || self.cfg.history.iter().any(|d| &d.serial == serial)
+                        });
+                    self.merge_history();
+                }
+                Msg::Mdns(result) => {
+                    self.scanning = false;
+                    match result {
+                        Ok(services) => {
+                            // 只要连接端口，配对端口连不上。
+                            let mut seen = Vec::new();
+                            let mut list: Vec<Device> = services
+                                .into_iter()
+                                .filter(|service| service.kind.contains("_adb-tls-connect"))
+                                .filter(|service| {
+                                    if seen.contains(&service.address) {
+                                        false
+                                    } else {
+                                        seen.push(service.address.clone());
+                                        true
+                                    }
+                                })
+                                .map(|service| Device {
+                                    serial: service.address.clone(),
+                                    wifi: true,
+                                    origin: Origin::Mdns,
+                                    state: DevState::Offline,
+                                    ..Default::default()
+                                })
+                                .collect();
+                            // 已经连上的设备（同一台 IP）不重复列出来。
+                            let connected: Vec<String> =
+                                self.connected.iter().map(|d| host_of(&d.serial)).collect();
+                            list.retain(|device| !connected.contains(&host_of(&device.serial)));
+                            self.mdns_note = Some(format!("mDNS：发现 {} 台", list.len()));
+                            self.mdns = list;
+                        }
+                        Err(err) => {
+                            let first = err.lines().next().unwrap_or("mDNS 不可用");
+                            self.mdns_note = Some(format!("mDNS：{first}"));
+                            self.mdns.clear();
+                        }
+                    }
+                }
+                Msg::Done { id, output, ok } => {
+                    self.finish_task(id, output, ok);
+                    if ok {
+                        if let Some(task) = self.tasks.iter().find(|task| task.id == id) {
+                            let cmd = task.cmd.to_lowercase();
+                            if cmd.starts_with("adb connect")
+                                || cmd.starts_with("adb disconnect")
+                                || cmd.starts_with("adb -s")
+                                    && cmd.contains(" tcpip")
+                            {
+                                self.refresh_due = true;
+                            }
+                        }
+                    }
+                }
+                Msg::Line { id, line } => {
+                    if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+                        if !task.output.is_empty() {
+                            task.output.push('\n');
+                        }
+                        task.output.push_str(&line);
+                    }
+                }
+                Msg::Exit { id, ok } => {
+                    if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+                        task.status = if ok { TaskStatus::Ok } else { TaskStatus::Failed };
+                    }
+                }
+            }
+        }
+    }
+
+    /// 把在线设备写进历史记录（同一台机器只留一条）。
+    fn merge_history(&mut self) {
+        let now = now_ms();
+        let mut changed = false;
+        let online: Vec<Device> = self
+            .connected
+            .iter()
+            .filter(|device| device.connected && !adb::is_mdns_service_serial(&device.serial))
+            .cloned()
+            .collect();
+
+        for device in &online {
+            if let Some(index) = self.cfg.history.iter().position(|saved| saved.is_same(device)) {
+                let saved = &mut self.cfg.history[index];
+                if saved.serial != device.serial
+                    || saved.hardware_id != device.hardware_id
+                    || saved.brand != device.brand
+                    || saved.market_name != device.market_name
+                    || saved.model != device.model
+                {
+                    changed = true;
+                }
+                saved.serial = device.serial.clone();
+                if device.hardware_id.is_some() {
+                    saved.hardware_id = device.hardware_id.clone();
+                }
+                saved.product = device.product.clone();
+                saved.model = device.model.clone();
+                saved.device = device.device.clone();
+                saved.brand = device.brand.clone();
+                saved.market_name = device.market_name.clone();
+                saved.custom_name = device.custom_name.clone();
+                saved.wifi = device.wifi;
+                saved.last_seen = now;
+                saved.connected = false;
+                saved.state = DevState::Offline;
+                saved.origin = Origin::History;
+            } else if device.wifi {
+                self.cfg.history.push(Device {
+                    connected: false,
+                    state: DevState::Offline,
+                    origin: Origin::History,
+                    last_seen: now,
+                    ..device.clone()
+                });
+                changed = true;
+            }
+        }
+
+        // 同一台机器留下最近的一条。
+        let mut seen: Vec<String> = Vec::new();
+        let mut deduped: Vec<Device> = Vec::with_capacity(self.cfg.history.len());
+        let mut history = self.cfg.history.clone();
+        history.sort_by_key(|device| -device.last_seen);
+        for device in history {
+            let key = device.identity_key().to_string();
+            if seen.contains(&key) {
+                changed = true;
+                continue;
+            }
+            seen.push(key);
+            deduped.push(device);
+        }
+        self.cfg.history = deduped;
+
+        // 设备上的自定义名字同步到本地缓存。
+        for device in &online {
+            if let Some(name) = device.custom_name.as_deref() {
+                if self.cfg.alias_of(device) != Some(name) {
+                    self.cfg.set_alias(device.identity_key(), Some(name));
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
+            store::save(&self.cfg);
+        }
+    }
+
+    fn selected_device(&self) -> Option<Device> {
+        let serial = self.selected.as_ref()?;
+        self.connected
+            .iter()
+            .find(|device| &device.serial == serial)
+            .cloned()
+            .or_else(|| {
+                self.cfg
+                    .history
+                    .iter()
+                    .find(|device| &device.serial == serial)
+                    .cloned()
+            })
+    }
+
+    fn history_view(&self) -> Vec<Device> {
+        let mut list: Vec<Device> = self
+            .cfg
+            .history
+            .iter()
+            .filter(|saved| !self.connected.iter().any(|device| device.is_same(saved)))
+            .cloned()
+            .collect();
+        list.sort_by_key(|device| -device.last_seen);
+        list
+    }
+
+    fn mdns_view(&self) -> Vec<Device> {
+        let connected: Vec<String> = self.connected.iter().map(|d| host_of(&d.serial)).collect();
+        self.mdns
+            .iter()
+            .filter(|service| !connected.contains(&host_of(&service.serial)))
+            .cloned()
+            .collect()
+    }
+
+    /// `ip[:port]` + 端口框 → `ip:port`。
+    fn target_address(&self) -> Option<String> {
+        let mut ip = self.ip.trim().to_string();
+        if ip.is_empty() {
+            return None;
+        }
+        let port = self.port.trim();
+        if ip.contains(':') {
+            return Some(ip);
+        }
+        if port.is_empty() {
+            ip.push_str(":5555");
+        } else {
+            ip.push(':');
+            ip.push_str(port);
+        }
+        Some(ip)
+    }
+
+    fn connect_from_input(&mut self) {
+        match self.target_address() {
+            Some(address) => self.connect_host(&address),
+            None => self.notice("先填手机 IP", true),
+        }
+    }
+
+    fn connect_host(&mut self, host: &str) {
+        let display = format!("adb connect {host}");
+        self.run_adb(
+            display,
+            vec!["connect".to_string(), host.to_string()],
+            Duration::from_secs(25),
+        );
+    }
+
+    fn save_current_input(&mut self) {
+        let Some(address) = self.target_address() else {
+            self.notice("先填手机 IP", true);
+            return;
+        };
+        if self
+            .cfg
+            .history
+            .iter()
+            .any(|device| device.serial == address)
+        {
+            self.notice(format!("{address} 已在历史设备里"), false);
+            return;
+        }
+        self.cfg.history.push(Device {
+            serial: address.clone(),
+            wifi: true,
+            origin: Origin::History,
+            state: DevState::Offline,
+            last_seen: now_ms(),
+            ..Default::default()
+        });
+        store::save(&self.cfg);
+        self.notice(format!("已保存 {address}"), false);
+    }
+
+    fn remove_history(&mut self, serial: &str) {
+        self.cfg.history.retain(|device| device.serial != serial);
+        if self.selected.as_deref() == Some(serial) {
+            self.selected = None;
+        }
+        store::save(&self.cfg);
+    }
+
+    fn add_files(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            if path.is_file() && !self.files.contains(&path) {
+                self.files.push(path);
+            }
+        }
+    }
+
+    fn install_files(&mut self) {
+        let Some(serial) = self.selected.clone() else {
+            self.notice("先选一台设备", true);
+            return;
+        };
+        let apks: Vec<PathBuf> = self
+            .files
+            .iter()
+            .filter(|path| {
+                path.extension()
+                    .map(|ext| ext.eq_ignore_ascii_case("apk"))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if apks.is_empty() {
+            self.notice("列表里没有 APK", true);
+            return;
+        }
+        let mut jobs = Vec::new();
+        for apk in apks {
+            let name = file_name(&apk);
+            let id = self.push_task(format!("adb -s {serial} install -r {name}"));
+            jobs.push((id, apk.display().to_string()));
+        }
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            for (id, path) in jobs {
+                let out = adb.install(&serial, &path);
+                let _ = tx.send(Msg::Done {
+                    id,
+                    output: out.text(),
+                    ok: !out.failed(),
+                });
+                if let Some(waker) = &waker {
+                    waker.wake();
+                }
+            }
+        });
+    }
+
+    fn push_files(&mut self) {
+        let Some(serial) = self.selected.clone() else {
+            self.notice("先选一台设备", true);
+            return;
+        };
+        if self.files.is_empty() {
+            self.notice("文件列表是空的", true);
+            return;
+        }
+        let mut jobs = Vec::new();
+        for file in self.files.clone() {
+            let name = file_name(&file);
+            let id = self.push_task(format!("adb -s {serial} push --sync {name} → /sdcard/ADBTools/"));
+            jobs.push((id, file.display().to_string()));
+        }
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            for (id, path) in jobs {
+                let out = adb.push(&serial, &path);
+                let _ = tx.send(Msg::Done {
+                    id,
+                    output: out.text(),
+                    ok: !out.failed(),
+                });
+                if let Some(waker) = &waker {
+                    waker.wake();
+                }
+            }
+        });
+    }
+
+    fn launch_scrcpy(&mut self, serial: &str, extra: Vec<String>) {
+        let Some(exe) = self.scrcpy_exe.clone() else {
+            self.notice(
+                "没找到 scrcpy：把 scrcpy 放到 tools/scrcpy 目录，或写进配置 tool.scrcpy",
+                true,
+            );
+            return;
+        };
+        let mut args = scrcpy::args(serial, &self.cfg.scrcpy);
+        args.extend(scrcpy::extra_args(&extra));
+        let display = format!("scrcpy {}", args.join(" "));
+        let id = self.push_task(display);
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let mut child = match scrcpy::spawn(&exe, &args) {
+                Ok(child) => child,
+                Err(err) => {
+                    let _ = tx.send(Msg::Done {
+                        id,
+                        output: format!("启动 scrcpy 失败：{err}"),
+                        ok: false,
+                    });
+                    if let Some(waker) = &waker {
+                        waker.wake();
+                    }
+                    return;
+                }
+            };
+
+            let mut readers = Vec::new();
+            if let Some(stdout) = child.stdout.take() {
+                readers.push(spawn_reader(stdout, id, tx.clone(), waker.clone()));
+            }
+            if let Some(stderr) = child.stderr.take() {
+                readers.push(spawn_reader(stderr, id, tx.clone(), waker.clone()));
+            }
+            for reader in readers {
+                let _ = reader.join();
+            }
+            let ok = child.wait().map(|status| status.success()).unwrap_or(false);
+            let _ = tx.send(Msg::Exit { id, ok });
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn run_shizuku(&mut self, serial: &str) {
+        let id = self.push_task(format!("adb -s {serial} shell <启动 Shizuku>"));
+        let adb = self.adb.clone();
+        let serial = serial.to_string();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let out = adb.start_shizuku(&serial);
+            let _ = tx.send(Msg::Done {
+                id,
+                output: out.text(),
+                ok: !out.failed(),
+            });
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn run_brevent(&mut self, serial: &str) {
+        let id = self.push_task(format!("adb -s {serial} shell <启动 Brevent>"));
+        let adb = self.adb.clone();
+        let serial = serial.to_string();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let out = adb.start_brevent(&serial);
+            let _ = tx.send(Msg::Done {
+                id,
+                output: out.text(),
+                ok: !out.failed(),
+            });
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn run_tcpip(&mut self, serial: &str) {
+        let display = format!("adb -s {serial} tcpip 5555");
+        self.run_adb(
+            display,
+            vec![
+                "-s".to_string(),
+                serial.to_string(),
+                "tcpip".to_string(),
+                "5555".to_string(),
+            ],
+            Duration::from_secs(20),
+        );
+    }
+
+    /// 把设备切到 Wi-Fi：先开 5555 端口，再读 IP 并连接。
+    fn switch_to_wifi(&mut self, serial: &str) {
+        let id = self.push_task(format!("adb -s {serial} <切换到 Wi-Fi>"));
+        let adb = self.adb.clone();
+        let serial = serial.to_string();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let mut lines = Vec::new();
+            let tcpip = adb.tcpip(&serial);
+            lines.push(format!("$ adb -s {serial} tcpip 5555"));
+            lines.push(tcpip.text());
+            thread::sleep(Duration::from_secs(2));
+            match adb.ip_address(&serial) {
+                Some(ip) => {
+                    let address = format!("{ip}:5555");
+                    lines.push(format!("$ adb connect {address}"));
+                    let connect = adb.connect(&address);
+                    lines.push(connect.text());
+                    let ok = connect.text().to_lowercase().contains("connected to");
+                    let _ = tx.send(Msg::Done {
+                        id,
+                        output: lines.join("\n"),
+                        ok,
+                    });
+                }
+                None => {
+                    lines.push("没有读到 wlan0 的 IP，确认手机和电脑在同一网络".to_string());
+                    let _ = tx.send(Msg::Done {
+                        id,
+                        output: lines.join("\n"),
+                        ok: false,
+                    });
+                }
+            }
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn pair_now(&mut self, host: String, code: String) {
+        if host.trim().is_empty() || code.trim().is_empty() {
+            self.notice("配对需要 IP:端口 和配对码", true);
+            return;
+        }
+        let id = self.push_task(format!("adb pair {host} {code}"));
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let outcome = adb.pair(&host, &code);
+            let output = if outcome.serial.is_some() {
+                format!("{}\n配对成功，现在可以点 Connect 连接", outcome.message)
+            } else {
+                outcome.message
+            };
+            let _ = tx.send(Msg::Done {
+                id,
+                output,
+                ok: outcome.ok,
+            });
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn rename_device(&mut self, serial: &str, name: &str) {
+        let id = self.push_task(format!("adb -s {serial} settings put global adb_tools_device_name <{name}>"));
+        let adb = self.adb.clone();
+        let serial = serial.to_string();
+        let key = self
+            .connected
+            .iter()
+            .find(|device| device.serial == serial)
+            .map(|device| device.identity_key().to_string())
+            .unwrap_or_else(|| serial.clone());
+        let name = name.trim().to_string();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        let name_for_thread = name.clone();
+        thread::spawn(move || {
+            let ok = if name_for_thread.is_empty() {
+                adb.clear_alias(&serial)
+            } else {
+                adb.set_alias(&serial, &name_for_thread)
+            };
+            let msg = if ok {
+                format!(
+                    "已{}设备名",
+                    if name_for_thread.is_empty() {
+                        "清除"
+                    } else {
+                        "设置"
+                    }
+                )
+            } else {
+                "设备名写入失败（需要系统允许修改 global 设置）".to_string()
+            };
+            let _ = tx.send(Msg::Done {
+                id,
+                output: msg,
+                ok,
+            });
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+        if name.is_empty() {
+            self.cfg.set_alias(&key, None);
+        } else {
+            self.cfg.set_alias(&key, Some(&name));
+        }
+        store::save(&self.cfg);
+    }
+
+    fn resolve_command(&self) -> Option<Resolved> {
+        let raw = self.cmd.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let serial = self.selected.clone()?;
+        let (first, rest) = match raw.split_once(char::is_whitespace) {
+            Some((first, rest)) => (first, rest.trim()),
+            None => (raw, ""),
+        };
+        let words = |text: &str| -> Vec<String> {
+            text.split_whitespace().map(|word| word.to_string()).collect()
+        };
+
+        let resolved = match first.to_lowercase().as_str() {
+            "adb" => {
+                let mut args = words(rest);
+                if !args.iter().any(|arg| arg == "-s") {
+                    args.insert(0, serial.clone());
+                    args.insert(0, "-s".to_string());
+                }
+                Resolved {
+                    display: format!("adb {}", args.join(" ")),
+                    action: Action::Adb(args),
+                }
+            }
+            "scrcpy" => {
+                let extra = words(rest);
+                Resolved {
+                    display: format!("scrcpy -s {serial} {}", extra.join(" ")).trim_end().to_string(),
+                    action: Action::Scrcpy(extra),
+                }
+            }
+            "install" => {
+                let path = rest.trim_matches('"').to_string();
+                Resolved {
+                    display: format!("adb -s {serial} install -r {path}"),
+                    action: Action::Install(path),
+                }
+            }
+            "push" => {
+                let path = rest.trim_matches('"').to_string();
+                Resolved {
+                    display: format!("adb -s {serial} push --sync {path} /sdcard/ADBTools/"),
+                    action: Action::Push(path),
+                }
+            }
+            "shizuku" => Resolved {
+                display: format!("启动 Shizuku（{serial}）"),
+                action: Action::Shizuku,
+            },
+            "brevent" => Resolved {
+                display: format!("启动 Brevent（{serial}）"),
+                action: Action::Brevent,
+            },
+            "tcpip" => Resolved {
+                display: format!("adb -s {serial} tcpip 5555"),
+                action: Action::Tcpip,
+            },
+            _ => Resolved {
+                display: format!("adb -s {serial} shell {raw}"),
+                action: Action::Adb(vec![
+                    "-s".to_string(),
+                    serial.clone(),
+                    "shell".to_string(),
+                    raw.to_string(),
+                ]),
+            },
+        };
+        Some(resolved)
+    }
+
+    fn execute_command(&mut self) {
+        if self.selected.is_none() {
+            self.notice("先选一台设备", true);
+            return;
+        }
+        let Some(resolved) = self.resolve_command() else {
+            self.notice("命令是空的", true);
+            return;
+        };
+        let serial = self.selected.clone().unwrap_or_default();
+        match resolved.action {
+            Action::Adb(args) => self.run_adb(resolved.display, args, Duration::from_secs(120)),
+            Action::Scrcpy(extra) => self.launch_scrcpy(&serial, extra),
+            Action::Install(path) => {
+                if !Path::new(&path).is_file() {
+                    self.notice(format!("文件不存在：{path}"), true);
+                    return;
+                }
+                self.run_adb(
+                    resolved.display,
+                    vec![
+                        "-s".to_string(),
+                        serial,
+                        "install".to_string(),
+                        "-r".to_string(),
+                        path,
+                    ],
+                    Duration::from_secs(300),
+                );
+            }
+            Action::Push(path) => {
+                if !Path::new(&path).is_file() {
+                    self.notice(format!("文件不存在：{path}"), true);
+                    return;
+                }
+                let id = self.push_task(resolved.display);
+                let adb = self.adb.clone();
+                let (tx, waker) = (self.tx.clone(), self.waker.clone());
+                thread::spawn(move || {
+                    let out = adb.push(&serial, &path);
+                    let _ = tx.send(Msg::Done {
+                        id,
+                        output: out.text(),
+                        ok: !out.failed(),
+                    });
+                    if let Some(waker) = &waker {
+                        waker.wake();
+                    }
+                });
+            }
+            Action::Shizuku => self.run_shizuku(&serial),
+            Action::Brevent => self.run_brevent(&serial),
+            Action::Tcpip => self.run_tcpip(&serial),
+        }
+    }
+
+    fn preview_text(&self) -> String {
+        if let Some(resolved) = self.resolve_command() {
+            resolved.display
+        } else if self.selected.is_none() {
+            "先选一台设备，再输入命令".to_string()
+        } else {
+            "例如 pm list packages".to_string()
+        }
+    }
+
+    // ----------------------------------------------------------------- 界面
+
+    fn apply_theme(&mut self, ui: &mut Ui<'_>) {
+        if self.applied_theme != Some(self.cfg.theme) {
+            let appearance = match self.cfg.theme {
+                ThemeMode::System => Appearance::System,
+                ThemeMode::Light => Appearance::Light,
+                ThemeMode::Dark => Appearance::Dark,
+            };
+            ui.set_appearance(appearance);
+            self.applied_theme = Some(self.cfg.theme);
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui<'_>) {
+        let theme = ui.theme();
+        ui.row().w_fill().justify_between().items_center().children(|ui| {
+            ui.row().gap(8).items_center().children(|ui| {
+                ui.icon(IconName::Smartphone).text_color(theme.accent);
+                ui.heading("ADB Tools");
+                let online = self.connected.iter().filter(|device| device.connected).count();
+                ui.text(format!("{online} 台在线"))
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+            });
+            ui.row().gap(6).items_center().children(|ui| {
+                if ui.button("Exit").ghost().small().clicked() {
+                    ui.open_dialog("exit");
+                }
+            });
+        });
+        ui.separator();
+    }
+
+    fn left_pane(&mut self, ui: &mut Ui<'_>, width: f32) {
+        let theme = ui.theme();
+        ui.column().w(width).h_fill().gap(8).children(|ui| {
+            // 连接栏
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                if ui
+                    .text_input(&mut self.ip)
+                    .placeholder("192.168.1.10 或 ip:端口")
+                    .w(220)
+                    .mono()
+                    .clearable()
+                    .submitted()
+                {
+                    self.connect_from_input();
+                }
+                ui.text(":").text_color(theme.muted_foreground);
+                ui.text_input(&mut self.port)
+                    .placeholder("5555")
+                    .w(64)
+                    .mono();
+                if ui.button("Connect").primary().icon(IconName::Link).clicked() {
+                    self.connect_from_input();
+                }
+                if ui
+                    .button("Save")
+                    .outline()
+                    .tooltip("保存到历史设备")
+                    .clicked()
+                {
+                    self.save_current_input();
+                }
+                if ui
+                    .button("Pair")
+                    .ghost()
+                    .tooltip("Android 11+ 无线调试配对")
+                    .clicked()
+                {
+                    self.pair_ip = self.ip.trim().to_string();
+                    ui.open_dialog("pair");
+                }
+            });
+
+            // 在线设备
+            let online: Vec<Device> = self.connected.clone();
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text(format!("Devices（{}）", online.len())).font_semibold();
+                if ui
+                    .button("")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Refresh)
+                    .icon_only()
+                    .tooltip("立即刷新")
+                    .clicked()
+                {
+                    self.refresh(true);
+                }
+            });
+            ui.container(Style::column().w_fill().h(Sizing::Grow(3.0)))
+                .children(|ui| {
+                    ui.scroll().fill().children(|ui| {
+                        ui.column().w_fill().gap(2).children(|ui| {
+                            if online.is_empty() {
+                                ui.text("没有发现设备。检查 USB 调试，或用上面的 Connect 连无线设备。")
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
+                            }
+                            for device in &online {
+                                self.device_row(ui, device);
+                            }
+                        });
+                    });
+                });
+
+            // 历史 / mDNS
+            let history = self.history_view();
+            let mdns = self.mdns_view();
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text(format!("Previously connected（{}）", history.len()))
+                    .font_semibold();
+                if let Some(note) = &self.mdns_note {
+                    ui.text(note.clone())
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+            });
+            ui.container(Style::column().w_fill().h(Sizing::Grow(2.0)))
+                .children(|ui| {
+                    ui.scroll().fill().children(|ui| {
+                        ui.column().w_fill().gap(2).children(|ui| {
+                            for device in &mdns {
+                                self.device_row(ui, device);
+                            }
+                            for device in &history {
+                                self.device_row(ui, device);
+                            }
+                            if history.is_empty() && mdns.is_empty() {
+                                ui.text("连过一次的无线设备会出现在这里")
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
+                            }
+                        });
+                    });
+                });
+
+            self.selected_panel(ui);
+        });
+    }
+
+    fn device_row(&mut self, ui: &mut Ui<'_>, device: &Device) {
+        let theme = ui.theme();
+        let selected = self.selected.as_deref() == Some(device.serial.as_str());
+        let online = device.connected && device.state == DevState::Device;
+        let background = if selected {
+            theme.selection
+        } else {
+            theme.background.alpha(0.0)
+        };
+        let serial = device.serial.clone();
+        let is_history = device.origin == Origin::History;
+        let is_mdns = device.origin == Origin::Mdns;
+
+        let (_, response) = ui
+            .container(
+                Style::row()
+                    .w_fill()
+                    .items_center()
+                    .gap(8)
+                    .p(6)
+                    .rounded(theme.radius_sm)
+                    .bg(background),
+            )
+            .children_with_response(|ui| {
+                let icon = if device.wifi {
+                    IconName::Wifi
+                } else {
+                    IconName::Usb
+                };
+                ui.icon(icon).text_color(if online {
+                    theme.accent
+                } else {
+                    theme.muted_foreground
+                });
+                ui.column().w(Sizing::Grow(1.0)).gap(1).children(|ui| {
+                    ui.text(device.display_name())
+                        .text_sm()
+                        .font_medium()
+                        .truncate();
+                    let sub = if is_history {
+                        format!("{} · {}", device.serial, last_seen_text(device.last_seen))
+                    } else if is_mdns {
+                        "mDNS 自动发现".to_string()
+                    } else if online {
+                        device.serial.clone()
+                    } else {
+                        format!("{} · {}", device.serial, device.state.label())
+                    };
+                    ui.text(sub)
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .truncate();
+                });
+
+                if online {
+                    if !device.wifi {
+                        if ui
+                            .button("TCP/IP")
+                            .ghost()
+                            .small()
+                            .tooltip("开启无线调试端口 5555")
+                            .clicked()
+                        {
+                            self.run_tcpip(&serial);
+                        }
+                        if ui
+                            .button("Wi-Fi")
+                            .ghost()
+                            .small()
+                            .tooltip("开启端口并连接到当前 Wi-Fi")
+                            .clicked()
+                        {
+                            self.switch_to_wifi(&serial);
+                        }
+                    }
+                    if ui
+                        .button("Scrcpy")
+                        .outline()
+                        .small()
+                        .icon(IconName::PlaySquare)
+                        .clicked()
+                    {
+                        self.launch_scrcpy(&serial, Vec::new());
+                    }
+                    let more = ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::PlusCircle)
+                        .icon_only()
+                        .tooltip("更多")
+                        .response();
+                    ui.popover(&more).children(|ui| {
+                        if ui.menu_item("重命名设备").clicked() {
+                            self.rename_serial = Some(serial.clone());
+                            self.rename_buf = device.custom_name.clone().unwrap_or_default();
+                            ui.open_dialog("rename");
+                            ui.close_popover();
+                        }
+                        if ui.menu_item("启动 Shizuku").clicked() {
+                            self.run_shizuku(&serial);
+                            ui.close_popover();
+                        }
+                        if ui.menu_item("启动 Brevent").clicked() {
+                            self.run_brevent(&serial);
+                            ui.close_popover();
+                        }
+                        if device.wifi && ui.menu_item("断开连接").clicked() {
+                            let display = format!("adb disconnect {serial}");
+                            self.run_adb(
+                                display,
+                                vec!["disconnect".to_string(), serial.clone()],
+                                Duration::from_secs(10),
+                            );
+                            ui.close_popover();
+                        }
+                    });
+                } else if is_history || is_mdns {
+                    if ui.button("Connect").outline().small().clicked() {
+                        self.connect_host(&serial);
+                    }
+                    if is_history
+                        && ui
+                            .button("")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Trash)
+                            .icon_only()
+                            .tooltip("从历史里删除")
+                            .clicked()
+                    {
+                        self.remove_history(&serial);
+                    }
+                } else {
+                    ui.text(device.state.label())
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+            });
+
+        if response.clicked() {
+            self.selected = Some(serial);
+        }
+    }
+
+    fn selected_panel(&mut self, ui: &mut Ui<'_>) {
+        let theme = ui.theme();
+        ui.container(
+            Style::column()
+                .w_fill()
+                .h(Sizing::Grow(3.0))
+                .gap(6)
+                .p(10)
+                .bg(theme.surface)
+                .rounded(theme.radius)
+                .border(1.0, theme.border),
+        )
+        .children(|ui| {
+            let selected = self.selected_device();
+            match &selected {
+                Some(device) => {
+                    ui.row().w_fill().justify_between().items_center().children(|ui| {
+                        ui.column().gap(1).children(|ui| {
+                            ui.text(device.display_name()).font_semibold().truncate();
+                            ui.text(format!("{} · {}", device.serial, device.state.label()))
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .truncate();
+                        });
+                        ui.row().gap(6).items_center().children(|ui| {
+                            if ui
+                                .button("Install")
+                                .primary()
+                                .small()
+                                .icon(IconName::UploadLine)
+                                .tooltip("安装选中的 APK")
+                                .clicked()
+                            {
+                                self.install_files();
+                            }
+                            if ui
+                                .button("Pick APK")
+                                .outline()
+                                .small()
+                                .icon(IconName::FilePlus)
+                                .clicked()
+                            {
+                                self.install_after_pick = true;
+                                ui.show_file_dialog(
+                                    "apk",
+                                    FileDialog::open_files()
+                                        .title("选择 APK")
+                                        .filter("Android 安装包", &["apk"]),
+                                );
+                            }
+                            if ui
+                                .button("Push")
+                                .outline()
+                                .small()
+                                .icon(IconName::Upload)
+                                .tooltip("把文件推到 /sdcard/ADBTools/")
+                                .clicked()
+                            {
+                                self.push_files();
+                            }
+                            if ui.button("Add Files").ghost().small().clicked() {
+                                self.push_after_pick = true;
+                                ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
+                            }
+                        });
+                    });
+                    ui.separator();
+                }
+                None => {
+                    ui.text("选一台设备后可以安装 APK、推送文件")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+            }
+
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text(format!("Files（{}）", self.files.len()))
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                if !self.files.is_empty() && ui.button("Clear").ghost().small().clicked() {
+                    self.files.clear();
+                }
+            });
+
+            let hovering = ui.files_hovering();
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .h(Sizing::Grow(1.0))
+                    .p(8)
+                    .gap(2)
+                    .bg(if hovering { theme.muted } else { theme.background })
+                    .rounded(theme.radius_sm)
+                    .border(1.0, if hovering { theme.accent } else { theme.border }),
+            )
+            .children(|ui| {
+                let files = self.files.clone();
+                if files.is_empty() {
+                    ui.text("把 APK 或任意文件拖进这个框")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+                ui.scroll().w_fill().children(|ui| {
+                    ui.column().w_fill().gap(1).children(|ui| {
+                        for (index, file) in files.iter().enumerate() {
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                ui.text(file_name(file))
+                                    .text_sm()
+                                    .w_fill()
+                                    .truncate();
+                                if ui
+                                    .button("")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Trash)
+                                    .icon_only()
+                                    .clicked()
+                                {
+                                    self.files.remove(index);
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+
+            let dropped: Vec<PathBuf> = ui.dropped_files().to_vec();
+            if !dropped.is_empty() {
+                self.add_files(dropped);
+            }
+        });
+    }
+
+    fn right_pane(&mut self, ui: &mut Ui<'_>, width: f32) {
+        let theme = ui.theme();
+        ui.column().w(width).h_fill().gap(8).children(|ui| {
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text("Scrcpy Options").font_semibold();
+                if ui
+                    .segmented(&mut self.cfg.theme)
+                    .small()
+                    .children(|group| {
+                        group.item(ThemeMode::System, "System");
+                        group.item(ThemeMode::Light, "Light");
+                        group.item(ThemeMode::Dark, "Dark");
+                    })
+                {
+                    store::save(&self.cfg);
+                }
+            });
+
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .gap(6)
+                    .p(10)
+                    .bg(theme.surface)
+                    .rounded(theme.radius)
+                    .border(1.0, theme.border),
+            )
+            .children(|ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text("Bit rate")
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .w(60);
+                    if ui
+                        .select(&mut self.cfg.scrcpy.bitrate, ScrcpyOptions::BITRATES)
+                        .w(120)
+                        .changed()
+                    {
+                        store::save(&self.cfg);
+                    }
+                });
+                ui.row().w_fill().gap(14).flex_wrap().children(|ui| {
+                    if ui
+                        .checkbox(&mut self.cfg.scrcpy.turn_screen_off, "Turn screen off")
+                        .changed()
+                    {
+                        store::save(&self.cfg);
+                    }
+                    if ui
+                        .checkbox(&mut self.cfg.scrcpy.show_touches, "Show touches")
+                        .changed()
+                    {
+                        store::save(&self.cfg);
+                    }
+                    if ui
+                        .checkbox(&mut self.cfg.scrcpy.stay_awake, "Stay awake")
+                        .changed()
+                    {
+                        store::save(&self.cfg);
+                    }
+                });
+            });
+
+            ui.text("Command").font_semibold();
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .gap(6)
+                    .p(10)
+                    .bg(theme.surface)
+                    .rounded(theme.radius)
+                    .border(1.0, theme.border),
+            )
+            .children(|ui| {
+                if ui
+                    .textarea(&mut self.cmd)
+                    .multiline(2)
+                    .mono()
+                    .w_fill()
+                    .placeholder("adb shell pm list packages")
+                    .submitted()
+                {
+                    self.execute_command();
+                }
+                ui.text(self.preview_text())
+                    .text_sm()
+                    .mono()
+                    .text_color(theme.muted_foreground)
+                    .w_fill()
+                    .truncate();
+                ui.row().w_fill().justify_between().items_center().children(|ui| {
+                    let examples = ui.button("Examples").ghost().small().response();
+                    ui.popover(&examples).children(|ui| {
+                        self.examples_popup(ui);
+                    });
+                    ui.row().gap(6).items_center().children(|ui| {
+                        if ui
+                            .button("Show Devices")
+                            .outline()
+                            .small()
+                            .icon(IconName::Refresh)
+                            .clicked()
+                        {
+                            self.refresh(true);
+                        }
+                        if ui
+                            .button("Execute")
+                            .primary()
+                            .small()
+                            .icon(IconName::Play)
+                            .disabled(self.selected.is_none())
+                            .clicked()
+                        {
+                            self.execute_command();
+                        }
+                        if ui.button("Clear").ghost().small().clicked() {
+                            self.tasks.clear();
+                        }
+                    });
+                });
+            });
+
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text(format!("Output（{}）", self.tasks.len())).font_semibold();
+                if self
+                    .tasks
+                    .iter()
+                    .any(|task| task.status == TaskStatus::Running)
+                {
+                    ui.text("运行中…")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+            });
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .h(Sizing::Grow(1.0))
+                    .p(8)
+                    .bg(theme.background)
+                    .rounded(theme.radius)
+                    .border(1.0, theme.border),
+            )
+            .children(|ui| {
+                let tasks = self.tasks.clone();
+                if tasks.is_empty() {
+                    ui.text("命令输出会出现在这里")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+                ui.scroll().fill().children(|ui| {
+                    ui.column().w_fill().gap(8).children(|ui| {
+                        for task in tasks.iter().rev() {
+                            self.task_view(ui, task);
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    fn task_view(&mut self, ui: &mut Ui<'_>, task: &CmdTask) {
+        let theme = ui.theme();
+        let (mark, color) = match task.status {
+            TaskStatus::Running => ("›", theme.accent),
+            TaskStatus::Ok => ("✓", theme.success),
+            TaskStatus::Failed => ("✗", theme.danger),
+        };
+        ui.column().w_fill().gap(2).children(|ui| {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.text(mark).text_color(color).font_bold();
+                ui.text(&task.cmd)
+                    .text_sm()
+                    .mono()
+                    .w_fill()
+                    .truncate()
+                    .selectable();
+            });
+            if !task.output.trim().is_empty() {
+                ui.text(&task.output)
+                    .text_sm()
+                    .mono()
+                    .text_color(theme.muted_foreground)
+                    .w_fill()
+                    .selectable();
+            }
+        });
+    }
+
+    fn examples_popup(&mut self, ui: &mut Ui<'_>) {
+        ui.scroll().h(260).w(300).children(|ui| {
+            ui.column().w_fill().gap(2).children(|ui| {
+                for example in command_examples() {
+                    if ui.menu_item(example).clicked() {
+                        self.cmd = example.clone();
+                        ui.close_popover();
+                    }
+                }
+            });
+        });
+    }
+
+    fn footer(&mut self, ui: &mut Ui<'_>) {
+        let theme = ui.theme();
+        ui.separator();
+        ui.row().w_fill().justify_between().items_center().children(|ui| {
+            ui.row().gap(12).items_center().children(|ui| {
+                let adb_missing = !Path::new(&self.adb.exe).is_file() && which("adb").is_none();
+                if adb_missing {
+                    ui.text("找不到 adb").text_sm().text_color(theme.danger);
+                } else {
+                    ui.text(format!("adb: {}", short_path(&self.adb.exe)))
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+                match &self.scrcpy_exe {
+                    Some(exe) => {
+                        ui.text(format!("scrcpy: {}", short_path(exe)))
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                    None => {
+                        ui.text("scrcpy: 未找到（投屏不可用）")
+                            .text_sm()
+                            .text_color(theme.warning);
+                    }
+                }
+            });
+            ui.row().gap(10).items_center().children(|ui| {
+                if ui.button("About").link().small().clicked() {
+                    ui.open_dialog("about");
+                }
+                ui.text(format!("v{VERSION}"))
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+            });
+        });
+    }
+
+    fn dialogs(&mut self, ui: &mut Ui<'_>) {
+        let mut pair_now = false;
+        ui.dialog("pair").title("Pair with device").children(|ui| {
+            let theme = ui.theme();
+            ui.text("Android 11+：设置 → 无线调试 → 使用配对码配对")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            ui.text_input(&mut self.pair_ip)
+                .placeholder("192.168.1.10:37123")
+                .mono()
+                .w_fill();
+            ui.text_input(&mut self.pair_code)
+                .placeholder("6 位配对码")
+                .mono()
+                .w_fill();
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("Cancel").outline().clicked() {
+                    ui.close_dialog("pair");
+                }
+                if ui.button("Pair").primary().clicked() {
+                    pair_now = true;
+                    ui.close_dialog("pair");
+                }
+            });
+        });
+        if pair_now {
+            let host = self.pair_ip.clone();
+            let code = self.pair_code.clone();
+            self.pair_now(host, code);
+        }
+
+        let mut rename_now = false;
+        ui.dialog("rename").title("Rename device").children(|ui| {
+            let theme = ui.theme();
+            ui.text("名字写在手机的 global 设置里，换电脑也能读回来")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            ui.text_input(&mut self.rename_buf)
+                .placeholder("例如 主力机")
+                .w_fill()
+                .autofocus();
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("Cancel").outline().clicked() {
+                    ui.close_dialog("rename");
+                }
+                if ui.button("Save").primary().clicked() {
+                    rename_now = true;
+                    ui.close_dialog("rename");
+                }
+            });
+        });
+        if rename_now {
+            if let Some(serial) = self.rename_serial.clone() {
+                let name = self.rename_buf.clone();
+                self.rename_device(&serial, &name);
+            }
+        }
+
+        ui.dialog("about").title("ADB Tools").children(|ui| {
+            let theme = ui.theme();
+            ui.text(format!("版本 v{VERSION}")).font_medium();
+            ui.text("Rust + CPUI 重写，功能对齐 Flutter 版 adbtools：")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            for line in [
+                "· 设备列表：USB / 无线 / mDNS / 历史设备",
+                "· adb connect、无线调试配对、一键切 Wi-Fi",
+                "· scrcpy 投屏（码率、关屏、触控、常亮）",
+                "· APK 安装、文件推送到 /sdcard/ADBTools/",
+                "· 命令控制台、常用命令、输出记录",
+                "· Shizuku / Brevent 启动，设备重命名",
+            ] {
+                ui.text(line).text_sm();
+            }
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui.button("Close").primary().clicked() {
+                    ui.close_dialog("about");
+                }
+            });
+        });
+
+        if ui
+            .alert_dialog("exit", "退出 ADB Tools？")
+            .description("正在运行的 scrcpy 窗口会一起关闭。")
+            .confirm("退出")
+            .cancel("取消")
+            .confirmed()
+        {
+            ui.quit();
+        }
+    }
+}
+
+impl App for AdbTools {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.apply_theme(ui);
+        crate::titlebar::sync(ui.theme().is_dark());
+        self.pump();
+        self.tick(ui);
+
+        // 自己算两栏宽度：左栏留给设备，右栏固定给命令控制台。
+        let (window_width, window_height) = ui.window_size();
+        let right_width = (window_width * 0.38).clamp(360.0, 460.0);
+        let left_width = (window_width - 32.0 - right_width).max(320.0);
+
+        ui.column()
+            .w(window_width)
+            .h(window_height)
+            .p(10)
+            .gap(8)
+            .children(|ui| {
+                self.header(ui);
+                ui.row()
+                    .w_fill()
+                    .h(Sizing::Grow(1.0))
+                    .gap(12)
+                    .children(|ui| {
+                        self.left_pane(ui, left_width);
+                        self.right_pane(ui, right_width);
+                    });
+                self.footer(ui);
+            });
+
+        self.dialogs(ui);
+
+        // 文件选择框的结果
+        let apk_pick: Option<Vec<PathBuf>> = ui
+            .file_dialog_result("apk")
+            .map(|paths| paths.to_vec());
+        if let Some(paths) = apk_pick {
+            self.add_files(paths);
+            if self.install_after_pick {
+                self.install_after_pick = false;
+                self.install_files();
+            }
+        }
+        let push_pick: Option<Vec<PathBuf>> = ui
+            .file_dialog_result("push")
+            .map(|paths| paths.to_vec());
+        if let Some(paths) = push_pick {
+            self.add_files(paths);
+            if self.push_after_pick {
+                self.push_after_pick = false;
+                self.push_files();
+            }
+        }
+
+        if let Some((text, error)) = self.toast.take() {
+            if error {
+                ui.toast(text).danger();
+            } else {
+                ui.toast(text).success();
+            }
+        }
+    }
+}
+
+fn spawn_reader<R: std::io::Read + Send + 'static>(
+    pipe: R,
+    id: u64,
+    tx: Sender<Msg>,
+    waker: Option<Waker>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+            if tx.send(Msg::Line { id, line }).is_err() {
+                break;
+            }
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        }
+    })
+}
+
+/// `192.168.1.7:5555` → `192.168.1.7`，用来判断 mDNS 条目和已连设备是不是同一台。
+fn host_of(serial: &str) -> String {
+    serial
+        .rsplit_once(':')
+        .map(|(host, _)| host.to_string())
+        .unwrap_or_else(|| serial.to_string())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn short_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+    if parts.len() > 2 {
+        format!("…\\{}", parts[parts.len() - 2..].join("\\"))
+    } else {
+        path.to_string()
+    }
+}
+
+fn last_seen_text(ms: i64) -> String {
+    let seconds = ((now_ms() - ms).max(0) / 1000) as u64;
+    match seconds {
+        0..=59 => "刚刚".to_string(),
+        60..=3599 => format!("{} 分钟前", seconds / 60),
+        3600..=86_399 => format!("{} 小时前", seconds / 3600),
+        _ => format!("{} 天前", seconds / 86_400),
+    }
+}
+
+/// 内置的常用命令（来自 assets/command_examples.json）。
+fn command_examples() -> &'static Vec<String> {
+    static EXAMPLES: OnceLock<Vec<String>> = OnceLock::new();
+    EXAMPLES.get_or_init(|| {
+        include_str!("../assets/command_examples.json")
+            .lines()
+            .filter_map(|line| {
+                let rest = line.trim().strip_prefix("\"args\"")?;
+                let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+                let rest = rest.strip_prefix('"')?;
+                let end = rest.find('"')?;
+                Some(rest[..end].to_string())
+            })
+            .filter(|example| !example.trim().is_empty())
+            .collect()
+    })
+}
+
+/// 找可执行文件：显式路径 > 程序目录 > 工程目录 > PATH。
+fn resolve_tool(explicit: &str, name: &str, bundled: &str) -> Option<String> {
+    let explicit = explicit.trim();
+    if !explicit.is_empty() && Path::new(explicit).is_file() {
+        return Some(explicit.to_string());
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.to_path_buf());
+        }
+    }
+    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    for root in roots {
+        for candidate in [root.join(bundled), root.join("tools").join(bundled)] {
+            if candidate.is_file() {
+                return Some(candidate.display().to_string());
+            }
+        }
+    }
+    which(name)
+}
+
+fn which(name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        for ext in ["exe", ""] {
+            let candidate = if ext.is_empty() {
+                dir.join(name)
+            } else {
+                dir.join(format!("{name}.{ext}"))
+            };
+            if candidate.is_file() {
+                return Some(candidate.display().to_string());
+            }
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn out_text(out: &Out) -> String {
+    out.text()
+}

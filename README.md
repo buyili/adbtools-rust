@@ -1,0 +1,85 @@
+# ADB Tools（Rust + CPUI 版）
+
+把 Flutter 版 [adb-tools](../flutter/adb-tools) 用 **Rust + [CPUI](https://crates.io/crates/cpui)** 重写的桌面工具，功能对齐原版：无线调试连接/配对、scrcpy 投屏、APK 安装、文件推送、命令控制台，开箱自带 adb 与 scrcpy，不用另外装。
+
+![主界面](docs/main-dark.png)
+
+## 功能
+
+- **设备列表**：`adb devices -l` 每 10 秒刷新，区分 USB / 无线设备，自动补全品牌 + 型号（一次 `shell` 往返读 7 个属性），支持读取手机端自定义设备名（`settings get global adb_tools_device_name`，`b64:` 前缀按 base64url 解码）
+- **无线连接**：`IP:端口` 直连、mDNS 自动发现（只收 `_adb-tls-connect`，30 秒节流）、配对（`adb pair`）、USB 设备一键 `tcpip 5555` + 切到当前 Wi-Fi
+- **历史设备**：连过的设备落盘保存，列表里直接一键重连
+- **scrcpy 投屏**：码率 1–128 Mbps、关屏、显示触控、保持唤醒四个选项，参数拼好后脱离进程启动，输出实时回填
+- **APK 安装 / 文件推送**：拖拽文件到窗口或点选文件，安装走 `adb install -r`，推送走 `adb push --sync` 到 `/sdcard/ADBTools/`
+- **命令控制台**：随便写 `adb …` / `scrcpy …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；内置 60+ 条示例命令
+- **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、输出记录可清空
+
+## 构建与运行
+
+```powershell
+cargo build --release
+.\target\release\adbtools-rust.exe
+```
+
+只有一个依赖：`cpui = "0.2.1"`（Rust 1.89+ / edition 2024）。
+
+### 打包成绿色版
+
+把 `adbtools-rust.exe` 和 `tools\` 放在同一层目录即可，`tools\` 里已经有 adb 和 scrcpy：
+
+```
+adbtools-rust\
+├── adbtools-rust.exe
+├── tools\
+│   ├── platform-tools\   # adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll
+│   └── scrcpy\           # scrcpy.exe + scrcpy-server + SDL2 等 dll
+└── README.md
+```
+
+`dist\adbtools-rust\` 就是按这个结构打好的（约 20 MB）。
+
+## 配置
+
+`%APPDATA%\adbtools-rust\settings.ini`，首次运行自动生成，纯文本可直接改：
+
+| 键 | 说明 |
+| --- | --- |
+| `theme` | `system` / `light` / `dark` |
+| `scrcpy.bitrate` | 码率，单位 Mbps |
+| `scrcpy.turnScreenOff` / `showTouches` / `stayAwake` | 三个投屏开关 |
+| `tool.adb` / `tool.scrcpy` | 手动指定可执行文件路径 |
+| `alias=<key>` | 设备别名 |
+| `device=<8 个 \t 分隔字段>` | 历史设备记录 |
+
+转义规则：`%` → `%25`、`\t` → `%09`、`\n` → `%0A`、`\r` → `%0D`；写盘是 tmp + rename 的原子替换。
+
+## 工具查找顺序
+
+1. 配置里显式写的路径
+2. 程序所在目录的 `tools\...`（绿色版用这个）
+3. 编译时工程目录的 `tools\...`（开发时用这个）
+4. 当前工作目录
+5. `PATH`
+
+被调用的 adb 统一加了 `CREATE_NO_WINDOW`，不会闪黑框；scrcpy 用 `DETACHED_PROCESS` 独立运行。
+
+## 目录
+
+```
+src/
+├── main.rs      入口、窗口选项、原生标题栏深色适配
+├── app.rs       全部界面与交互
+├── adb.rs       adb 命令封装与输出解析（含 base64url 实现）
+├── scrcpy.rs    scrcpy 参数拼装与启动
+├── model.rs     Device / 任务 / 配置等数据结构
+└── store.rs     settings.ini 读写
+assets/command_examples.json   示例命令（编译期 include_str! 进二进制）
+tools/                         随包 adb 与 scrcpy
+dist/                          打包好的绿色版
+```
+
+## 和 Flutter 版的差异
+
+- 原版基于 43 KB 数据集做的 shell 命令自动补全没有移植，改成 `Examples` 弹层列出常用命令
+- 原版 About 里拉 GitHub API 的 release history 需要联网，这里换成纯本地的功能列表
+- 其它功能一一对应，配置从 `shared_preferences` 换成本地的 ini 文件

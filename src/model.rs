@@ -1,0 +1,271 @@
+//! 数据模型：设备、命令任务、界面配置。
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// `adb devices` 里设备的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DevState {
+    /// `device`：已授权、可用。
+    Device,
+    /// `offline` / `no device`
+    #[default]
+    Offline,
+    /// `unauthorized`：手机上还没点允许。
+    Unauthorized,
+    /// 其它未识别状态。
+    Other,
+}
+
+impl DevState {
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "device" => Self::Device,
+            "offline" | "no" => Self::Offline,
+            "unauthorized" => Self::Unauthorized,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Device => "device",
+            Self::Offline => "offline",
+            Self::Unauthorized => "unauthorized",
+            Self::Other => "unknown",
+        }
+    }
+}
+
+/// 设备条目的来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Origin {
+    /// `adb devices` 列出来的。
+    #[default]
+    Connected,
+    /// 局域网 mDNS 扫描发现的。
+    Mdns,
+    /// 本地保存的历史设备。
+    History,
+}
+
+/// 一台设备（也在历史记录里复用）。
+#[derive(Debug, Clone, Default)]
+pub struct Device {
+    pub serial: String,
+    pub state: DevState,
+    pub product: String,
+    pub model: String,
+    pub device: String,
+    pub transport_id: String,
+    pub brand: String,
+    pub market_name: String,
+    /// 设备的稳定标识（ro.serialno / ro.boot.serialno / android_id）。
+    pub hardware_id: Option<String>,
+    /// 用户在设置里给设备起的名字（存在手机上）。
+    pub custom_name: Option<String>,
+    /// 最近一次连接的时间戳（毫秒）。
+    pub last_seen: i64,
+    /// 是否为网络设备（serial 里带端口）。
+    pub wifi: bool,
+    /// 当前是否真的连上了。
+    pub connected: bool,
+    pub origin: Origin,
+}
+
+impl Device {
+    /// 身份标识：优先硬件 ID，退化到 serial。
+    pub fn identity_key(&self) -> &str {
+        match self.hardware_id.as_deref() {
+            Some(id) if !id.is_empty() => id,
+            _ => &self.serial,
+        }
+    }
+
+    /// 两台设备是否指同一台机器。
+    pub fn is_same(&self, other: &Device) -> bool {
+        match (self.hardware_id.as_deref(), other.hardware_id.as_deref()) {
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => a == b,
+            _ => self.serial == other.serial,
+        }
+    }
+
+    /// 设备真实名字，例如 “Xiaomi 12” 或 “OnePlus 9”。
+    pub fn real_name(&self) -> String {
+        let brand = meaningful(&self.brand);
+        let market = meaningful(&self.market_name);
+        let model = meaningful(&self.model);
+
+        match market {
+            Some(market) if Some(market) != model || brand.is_some() => {
+                Some(match brand {
+                    Some(brand) => format!("{brand} {market}"),
+                    None => market.to_string(),
+                })
+            }
+            _ => match model {
+                Some(model) => Some(match brand {
+                    Some(brand) => format!("{brand} {model}"),
+                    None => model.to_string(),
+                }),
+                None => meaningful(&self.product).map(capitalize),
+            },
+        }
+        .unwrap_or_else(|| self.serial.clone())
+    }
+
+    /// 界面上显示的名字：自定义名 > 真实名字 > serial。
+    pub fn display_name(&self) -> String {
+        match self.custom_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => self.real_name(),
+        }
+    }
+}
+
+fn meaningful(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("unknown") || value.eq_ignore_ascii_case("null")
+    {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn capitalize(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// 一条命令记录（右侧控制台的输出单元）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskStatus {
+    Running,
+    Ok,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct CmdTask {
+    pub id: u64,
+    pub cmd: String,
+    pub output: String,
+    pub status: TaskStatus,
+}
+
+/// scrcpy 的三项开关和码率。
+#[derive(Debug, Clone, Copy)]
+pub struct ScrcpyOptions {
+    pub bitrate: u32,
+    pub turn_screen_off: bool,
+    pub show_touches: bool,
+    pub stay_awake: bool,
+}
+
+impl Default for ScrcpyOptions {
+    fn default() -> Self {
+        Self {
+            bitrate: 8,
+            turn_screen_off: true,
+            show_touches: true,
+            stay_awake: true,
+        }
+    }
+}
+
+impl ScrcpyOptions {
+    pub const BITRATES: &'static [(u32, &'static str)] = &[
+        (1, "1 Mbps"),
+        (2, "2 Mbps"),
+        (4, "4 Mbps"),
+        (8, "8 Mbps"),
+        (16, "16 Mbps"),
+        (32, "32 Mbps"),
+        (64, "64 Mbps"),
+        (128, "128 Mbps"),
+    ];
+}
+
+/// 界面主题。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+}
+
+/// 整个应用的配置，落盘在 `%APPDATA%\adbtools-rust\settings.ini`。
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub theme: ThemeMode,
+    pub history: Vec<Device>,
+    /// 设备硬件 ID 与自定义名字的缓存，避免每次刷新都去手机里读。
+    pub aliases: Vec<(String, String)>,
+    pub scrcpy: ScrcpyOptions,
+    /// 手动指定的 adb 路径（留空自动查找）。
+    pub adb_path: String,
+    /// 手动指定的 scrcpy 路径（留空自动查找）。
+    pub scrcpy_path: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::System,
+            history: Vec::new(),
+            aliases: Vec::new(),
+            scrcpy: ScrcpyOptions::default(),
+            adb_path: String::new(),
+            scrcpy_path: String::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn alias_of(&self, device: &Device) -> Option<&str> {
+        let key = device.identity_key();
+        self.aliases
+            .iter()
+            .find(|(k, _)| k == key || k == &device.serial)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn set_alias(&mut self, key: &str, name: Option<&str>) {
+        self.aliases.retain(|(k, _)| k != key);
+        if let Some(name) = name {
+            let name = name.trim();
+            if !name.is_empty() {
+                self.aliases.push((key.to_string(), name.to_string()));
+            }
+        }
+    }
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}

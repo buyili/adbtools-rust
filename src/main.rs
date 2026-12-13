@@ -1,0 +1,109 @@
+//! ADB Tools：用 Rust + CPUI 重写的 adb / scrcpy 桌面工具。
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod adb;
+mod app;
+mod model;
+mod scrcpy;
+mod store;
+
+use cpui::{Appearance, Options};
+
+/// 原生标题栏不归 cpui 管，深色主题下单独告诉 DWM，否则深色界面配亮色标题栏。
+#[cfg(windows)]
+mod titlebar {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static DARK: AtomicBool = AtomicBool::new(false);
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const i32, size: u32) -> i32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    }
+
+    /// 找本进程的 "ADB Tools" 窗口，等它建好再设置。
+    fn find_window() -> Option<isize> {
+        let title: Vec<u16> = "ADB Tools\0".encode_utf16().collect();
+        let mut waited = 0;
+        while waited < 5000 {
+            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+            if hwnd != 0 {
+                let mut pid = 0u32;
+                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+                if pid == std::process::id() {
+                    return Some(hwnd);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            waited += 100;
+        }
+        None
+    }
+
+    fn apply(hwnd: isize, dark: bool) {
+        let value: i32 = dark as i32;
+        // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE（1809 之前是 19）
+        for attr in [20u32, 19] {
+            let hr = unsafe {
+                DwmSetWindowAttribute(hwnd, attr, &value, std::mem::size_of::<i32>() as u32)
+            };
+            if hr == 0 {
+                break;
+            }
+        }
+    }
+
+    pub fn sync(dark: bool) {
+        let previous = DARK.swap(dark, Ordering::Relaxed);
+        // 每帧都会调，只在状态变化时真正干活。
+        if previous == dark && HWND.get().is_some() {
+            return;
+        }
+        if let Some(hwnd) = HWND.get() {
+            apply(*hwnd, dark);
+        }
+    }
+
+    static HWND: OnceLock<isize> = OnceLock::new();
+
+    /// 启动时起一个线程，等窗口出现后补上标题栏主题。
+    pub fn start() {
+        std::thread::spawn(|| {
+            if let Some(hwnd) = find_window() {
+                let _ = HWND.set(hwnd);
+                apply(hwnd, DARK.load(Ordering::Relaxed));
+            }
+        });
+    }
+}
+
+#[cfg(not(windows))]
+mod titlebar {
+    pub fn sync(_dark: bool) {}
+    pub fn start() {}
+}
+
+fn main() -> Result<(), cpui::Error> {
+    // 先读一次配置，让窗口一打开就是用户选的主题。
+    let appearance = match store::load().theme {
+        model::ThemeMode::System => Appearance::System,
+        model::ThemeMode::Light => Appearance::Light,
+        model::ThemeMode::Dark => Appearance::Dark,
+    };
+
+    let options = Options::new("ADB Tools")
+        .size(1080, 680)
+        .min_size(900, 600)
+        .centered()
+        .appearance(appearance);
+
+    titlebar::start();
+    cpui::run(options, app::AdbTools::new())
+}

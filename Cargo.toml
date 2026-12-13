@@ -1,0 +1,18 @@
+[package]
+name = "adbtools-rust"
+version = "1.0.0"
+edition = "2021"
+description = "ADB / Scrcpy GUI for Android developers, written in Rust with CPUI"
+
+[dependencies]
+cpui = "0.2.1"
+
+[[bin]]
+name = "adbtools-rust"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true
