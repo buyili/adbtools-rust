@@ -13,7 +13,7 @@
 - **断开连接**：无线设备行内就有红色的断链按钮，点一下走 `adb disconnect <serial>`，掉线（offline）的无线设备也能先断开重连；USB 设备不显示（对它断开没有意义）
 - **scrcpy 投屏**：码率 1–128 Mbps、关屏、显示触控、保持唤醒四个选项，参数拼好后脱离进程启动，输出实时回填
 - **APK 安装 / 文件推送**：拖拽文件到窗口或点选文件，安装走 `adb install -r`，推送走 `adb push --sync` 到 `/sdcard/ADBTools/`
-- **命令控制台**：随便写 `adb …` / `scrcpy …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；`Examples` 里有 18 条常用命令，点一条直接执行（不需要设备的 `version` / `devices` / `mdns` 不挑设备，`shell …` 那类没选设备时置灰），`shell` 后面的整段原样交给手机端 shell，管道和引号都能用
+- **命令控制台**：随便写 `adb …` / `scrcpy …` / `shell …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；`Examples` 里有 18 条常用命令，点命令本身直接执行，点行尾的「填入」把它放进输入框（光标停在末尾，改完再按 Execute 或回车）。不需要设备的 `version` / `devices` / `mdns` 不挑设备，`shell …` 那类没选设备时置灰；`shell` 后面的整段原样交给手机端 shell，管道和引号都能用
 - **命令自动补全**：接的是原版那份 43 KB 数据集（202 条命令 + 20 条 adb 子命令 + 59 条权限），外加设备上已安装的包名，四类候选随输入实时出现：命令、`adb` 子命令、`pm grant/revoke` 的权限、`pm enable/disable` 的包名；↑↓ 选、Tab / Enter 填入（光标留在末尾）或直接鼠标点，Esc 收起。`adb shell …` / `adb exec-out …` 之后会自动回到普通 shell 的补全规则
 - **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、输出记录可清空
 

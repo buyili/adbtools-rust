@@ -154,6 +154,8 @@ pub struct AdbTools {
     hint_pick: usize,
     /// 按 Esc 或者刚接受过候选时，把这一份输入对应的补全暂时收起来。
     hint_hidden: Option<String>,
+    /// 从示例「填入输入框」过来时置上，下一帧把焦点送进输入框。
+    focus_command: bool,
     /// 命令输入框从什么时候开始没焦点。cpui 里 Esc 会把焦点清掉，靠它收起候选；
     /// 但点候选那一瞬间也会失焦，所以超过一小会儿才算真的收起，免得把点击吞掉。
     blur_since: Option<Instant>,
@@ -209,6 +211,7 @@ impl AdbTools {
             pkg_requests: HashSet::new(),
             hint_pick: 0,
             hint_hidden: None,
+            focus_command: false,
             blur_since: None,
             applied_theme: None,
             toast: None,
@@ -1160,6 +1163,18 @@ impl AdbTools {
                     action: Action::Adb(args),
                 }
             }
+            "shell" => {
+                // `shell wm size` / `shell "dumpsys … | grep …"`：`shell` 后面的整段是给
+                // 手机端 shell 的，别再拼一层 shell（以前兜底会变成 `shell shell …`）。
+                let mut args = vec!["-s".to_string(), serial.clone(), "shell".to_string()];
+                if !rest.is_empty() {
+                    args.push(rest.to_string());
+                }
+                Resolved {
+                    display: format!("adb {}", args.join(" ")),
+                    action: Action::Adb(args),
+                }
+            }
             "scrcpy" => {
                 let extra = words(rest);
                 Resolved {
@@ -1808,6 +1823,13 @@ impl AdbTools {
                 if input.submitted() {
                     self.execute_command();
                 }
+                if std::mem::take(&mut self.focus_command) {
+                    // 直接把整段替换成同样的内容，光标会跟补全一样落到末尾，可以接着往下敲。
+                    let text = self.cmd.clone();
+                    let range = 0..text.len();
+                    ui.replace_text(&input, range, &text);
+                    ui.focus(&input);
+                }
                 // cpui 里按 Esc 会把焦点从输入框上清掉，把它当成「收起候选」；
                 // 但点候选的一瞬间也会失焦，所以延迟一点再收起，别把点击吞了。
                 if input.focused() {
@@ -2039,22 +2061,42 @@ impl AdbTools {
 
     fn examples_popup(&mut self, ui: &mut Ui<'_>) {
         let has_device = self.selected.is_some();
-        ui.scroll().h(260).w(380).children(|ui| {
-            ui.column().w_fill().gap(2).children(|ui| {
+        ui.scroll().h(280).w(460).children(|ui| {
+            ui.column().w_fill().gap(1).children(|ui| {
                 for example in command_examples() {
                     let blocked = example.need_device && !has_device;
-                    let item = ui
-                        .menu_item(&example.args)
-                        .disabled(blocked)
-                        .tooltip(if blocked {
-                            "先选一台设备"
-                        } else {
-                            "点击执行"
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(4)
+                        .children(|ui| {
+                            let run = ui
+                                .button(elide(&example.args, 56))
+                                .link()
+                                .small()
+                                .disabled(blocked)
+                                .tooltip(if blocked {
+                                    format!("先选一台设备\n{}", example.args)
+                                } else {
+                                    example.args.clone()
+                                });
+                            if run.clicked() {
+                                self.run_example(example);
+                                ui.close_popover();
+                            }
+                            if ui
+                                .button("填入")
+                                .ghost()
+                                .small()
+                                .tooltip("填入输入框，改完再跑")
+                                .clicked()
+                            {
+                                self.cmd = example.args.clone();
+                                self.focus_command = true;
+                                ui.close_popover();
+                            }
                         });
-                    if item.clicked() {
-                        self.run_example(example);
-                        ui.close_popover();
-                    }
                 }
             });
         });
@@ -2476,6 +2518,16 @@ fn json_unescape(raw: &str) -> String {
         }
     }
     out
+}
+
+/// 太长的命令在列表里截一下，尾巴用 `…`，完整内容靠 tooltip。
+fn elide(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut short: String = text.chars().take(max.saturating_sub(1)).collect();
+    short.push('…');
+    short
 }
 
 /// 把一条示例拼成 adb 的参数列表。`serial` 为 `Some` 时补 `-s <serial>`（只给需要设备的
