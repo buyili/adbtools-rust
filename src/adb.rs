@@ -280,7 +280,7 @@ settings get secure android_id";
         let mut services = Vec::new();
         for line in out.stdout.lines() {
             let mut parts = line.split_whitespace();
-            let (Some(_name), Some(kind), Some(address)) =
+            let (Some(instance), Some(kind), Some(address)) =
                 (parts.next(), parts.next(), parts.next())
             else {
                 continue;
@@ -294,6 +294,7 @@ settings get secure android_id";
             services.push(MdnsService {
                 kind: kind.to_string(),
                 address: address.to_string(),
+                instance: instance.to_string(),
             });
         }
         if services.is_empty() && !text.contains("List of discovered mdns services") {
@@ -423,6 +424,8 @@ pub struct PairOutcome {
 pub struct MdnsService {
     pub kind: String,
     pub address: String,
+    /// mDNS 实例名，例如 `studio-ab12cd34` 或 `adb-bb0c022c-Pj0nX2`。
+    pub instance: String,
 }
 
 /// `adb-xxxx-xxxx._adb-tls-connect._tcp` 这种是服务名，不是设备序号。

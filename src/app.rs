@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use cpui::*;
 use crate::adb::{self, Adb, Out};
 use crate::autocomplete::{self, Suggestion};
 use crate::model::*;
+use crate::qr;
 use crate::scrcpy;
 use crate::store;
 
@@ -42,6 +44,23 @@ enum Msg {
         id: u64,
         ok: bool,
     },
+    /// 二维码配对的进度：`status` 更新一行提示，`done` 到了就是终局。
+    QrProgress {
+        tag: u64,
+        status: Option<String>,
+        done: Option<(bool, String)>,
+    },
+}
+
+/// 一次二维码配对会话，从生成二维码到配对、连接结束。
+struct QrSession {
+    tag: u64,
+    image: Bitmap,
+    status: String,
+    error: bool,
+    done: bool,
+    started: Instant,
+    cancel: Arc<AtomicBool>,
 }
 
 /// 命令框里的命令会被解析成这几种动作。
@@ -91,6 +110,12 @@ pub struct AdbTools {
 
     pair_ip: String,
     pair_code: String,
+    /// 二维码配对的当前会话；对话框关掉就置空并让后台线程退出。
+    qr: Option<QrSession>,
+    qr_seq: u64,
+    /// 配对并连接成功之后，过一小会儿自动收起对话框，把结果留给 toast。
+    qr_close_at: Option<Instant>,
+    qr_toast: Option<String>,
     rename_serial: Option<String>,
     rename_buf: String,
 
@@ -145,6 +170,10 @@ impl AdbTools {
             refresh_due: false,
             pair_ip: String::new(),
             pair_code: String::new(),
+            qr: None,
+            qr_seq: 0,
+            qr_close_at: None,
+            qr_toast: None,
             rename_serial: None,
             rename_buf: String::new(),
             install_after_pick: false,
@@ -165,6 +194,28 @@ impl AdbTools {
 
     fn tick(&mut self, ui: &mut Ui<'_>) {
         self.waker = Some(ui.waker());
+        // 配对成功后让结果在对话框里停一下，然后自动收起。
+        if self
+            .qr_close_at
+            .is_some_and(|at| Instant::now() >= at)
+        {
+            self.qr_close_at = None;
+            let text = self.qr_toast.take();
+            self.cancel_qr();
+            ui.close_dialog("pair_qr");
+            if let Some(text) = text {
+                self.notice(text, false);
+            }
+        }
+        // 对话框被 Esc 之类关掉时，别再让后台线程偷偷配对下去。
+        let qr_gone = self
+            .qr
+            .as_ref()
+            .is_some_and(|session| session.started.elapsed() > Duration::from_secs(1))
+            && !ui.is_dialog_open("pair_qr");
+        if qr_gone {
+            self.cancel_qr();
+        }
         let due = self.refresh_due || self.last_refresh.elapsed() > Duration::from_secs(10);
         if due && !self.refreshing {
             self.refresh(false);
@@ -366,6 +417,33 @@ impl AdbTools {
                 Msg::Exit { id, ok } => {
                     if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
                         task.status = if ok { TaskStatus::Ok } else { TaskStatus::Failed };
+                    }
+                }
+                Msg::QrProgress { tag, status, done } => {
+                    let mut refresh = false;
+                    let mut success: Option<String> = None;
+                    if let Some(session) = self.qr.as_mut() {
+                        if session.tag == tag {
+                            if let Some(text) = status {
+                                session.status = text;
+                            }
+                            if let Some((ok, message)) = done {
+                                session.status = message.clone();
+                                session.error = !ok;
+                                session.done = true;
+                                refresh = ok;
+                                if ok {
+                                    success = Some(message);
+                                }
+                            }
+                        }
+                    }
+                    if refresh {
+                        self.refresh_due = true;
+                    }
+                    if let Some(message) = success {
+                        self.qr_close_at = Some(Instant::now() + Duration::from_millis(1600));
+                        self.qr_toast = Some(message);
                     }
                 }
             }
@@ -812,8 +890,151 @@ impl AdbTools {
         });
     }
 
+    /// 生成一套一次性的服务名与密码，画成二维码，后台等手机扫上来。
+    ///
+    /// 手机扫到 `WIFI:T:ADB;S:<服务名>;P:<密码>;;` 之后会用这个服务名在局域网广播
+    /// `_adb-tls-pairing._tcp`，我们在 `adb mdns services` 里按名字找回来，拿它的
+    /// IP:端口跑 `adb pair`，成功后再顺着 `_adb-tls-connect._tcp` 连上去。
+    fn start_qr_pairing(&mut self) {
+        self.cancel_qr();
+        let ticket = qr::Ticket::new();
+        let Some(image) = qr::bitmap(&ticket.payload, 6) else {
+            self.notice("二维码生成失败", true);
+            return;
+        };
+        self.qr_seq += 1;
+        let tag = self.qr_seq;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.qr = Some(QrSession {
+            tag,
+            image,
+            status: "等待手机扫码…".to_string(),
+            error: false,
+            done: false,
+            started: Instant::now(),
+            cancel: cancel.clone(),
+        });
+
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        let service = ticket.service;
+        let password = ticket.password;
+        thread::spawn(move || {
+            let report = |status: Option<String>, done: Option<(bool, String)>| {
+                let _ = tx.send(Msg::QrProgress { tag, status, done });
+                if let Some(waker) = &waker {
+                    waker.wake();
+                }
+            };
+
+            // 一、等手机扫码后广播配对服务。手机那边扫码到点确定有几十秒延迟，
+            // 这边耐心等 2 分钟。
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let mut address: Option<String> = None;
+            while Instant::now() < deadline {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Ok(services) = adb.mdns() {
+                    if let Some(found) = services.iter().find(|item| {
+                        item.kind.contains("_adb-tls-pairing")
+                            && item.instance.starts_with(&service)
+                    }) {
+                        address = Some(found.address.clone());
+                        break;
+                    }
+                }
+                thread::sleep(Duration::from_millis(700));
+            }
+            let Some(address) = address else {
+                report(
+                    None,
+                    Some((
+                        false,
+                        "等了 2 分钟没看到手机扫码。二维码可能已经过期，重新生成一张再扫。".to_string(),
+                    )),
+                );
+                return;
+            };
+
+            // 二、配对，TLS / SPAKE2 握手交给 adb。
+            report(Some(format!("发现手机 {address}，正在配对…")), None);
+            let outcome = adb.pair(&address, &password);
+            if !outcome.ok {
+                report(None, Some((false, outcome.message)));
+                return;
+            }
+            let ip = address
+                .rsplit_once(':')
+                .map(|(ip, _)| ip.to_string())
+                .unwrap_or_else(|| address.clone());
+
+            // 三、等手机把无线调试的连接端口广播出来，再 connect。
+            report(Some("配对成功，正在连接…".to_string()), None);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut target: Option<String> = None;
+            while Instant::now() < deadline {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let prefix = format!("{ip}:");
+                if let Ok(services) = adb.mdns() {
+                    if let Some(found) = services.iter().find(|item| {
+                        item.kind.contains("_adb-tls-connect") && item.address.starts_with(&prefix)
+                    }) {
+                        target = Some(found.address.clone());
+                        break;
+                    }
+                }
+                thread::sleep(Duration::from_millis(600));
+            }
+
+            let Some(target) = target else {
+                // adb 自己的 mDNS 会自动连已配对的设备，可能列表里已经有了。
+                let prefix = format!("{ip}:");
+                let (devices, _) = adb.list_devices();
+                let serial = devices
+                    .iter()
+                    .find(|device| device.serial.starts_with(&prefix))
+                    .map(|device| device.serial.clone());
+                report(
+                    None,
+                    Some(match serial {
+                        Some(serial) => (true, format!("配对成功，已连接 {serial}")),
+                        None => (
+                            false,
+                            "配对成功，但没等到无线调试的连接端口。看手机无线调试页上的 IP:端口，用上面的 Connect 连一次。".to_string(),
+                        ),
+                    }),
+                );
+                return;
+            };
+
+            let out = adb.connect(&target);
+            let text = out.text();
+            let ok = text.to_lowercase().contains("connected to");
+            report(
+                None,
+                Some(if ok {
+                    (true, format!("已配对并连接 {target}"))
+                } else {
+                    (false, format!("配对成功，连接失败：{text}"))
+                }),
+            );
+        });
+    }
+
+    /// 结束当前二维码会话：置取消位，让后台线程下一轮就退出。
+    fn cancel_qr(&mut self) {
+        if let Some(session) = self.qr.take() {
+            session.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn rename_device(&mut self, serial: &str, name: &str) {
-        let id = self.push_task(format!("adb -s {serial} settings put global adb_tools_device_name <{name}>"));
+        let id = self.push_task(format!(
+            "adb -s {serial} settings put global adb_tools_device_name <{name}>"
+        ));
         let adb = self.adb.clone();
         let serial = serial.to_string();
         let key = self
@@ -1066,11 +1287,12 @@ impl AdbTools {
                 if ui
                     .button("Pair")
                     .ghost()
-                    .tooltip("Android 11+ 无线调试配对")
+                    .tooltip("Android 11+ 无线调试：手机扫码配对")
                     .clicked()
                 {
                     self.pair_ip = self.ip.trim().to_string();
-                    ui.open_dialog("pair");
+                    self.start_qr_pairing();
+                    ui.open_dialog("pair_qr");
                 }
             });
 
@@ -1808,6 +2030,75 @@ impl AdbTools {
     }
 
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
+        // 二维码配对。图片和文字先克隆出来，闭包里就不借 self 了。
+        let qr_view = self.qr.as_ref().map(|session| {
+            (
+                session.image.clone(),
+                session.status.clone(),
+                session.error,
+                session.done,
+            )
+        });
+        let mut qr_regen = false;
+        let mut qr_use_code = false;
+        let mut qr_close = false;
+        ui.dialog("pair_qr")
+            .title("配对：扫描二维码")
+            .children(|ui| {
+                let theme = ui.theme();
+                match &qr_view {
+                    Some((image, status, error, done)) => {
+                        ui.text("手机：设置 → 开发者选项 → 无线调试 → 使用二维码配对设备")
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                        ui.row().w_fill().justify_center().children(|ui| {
+                            ui.image(image);
+                        });
+                        ui.text(status).text_sm().text_color(if *error {
+                            theme.danger
+                        } else if *done {
+                            theme.success
+                        } else {
+                            theme.muted_foreground
+                        });
+                    }
+                    None => {
+                        ui.text("二维码已经失效，重新生成一张")
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                }
+                let finished = qr_view
+                    .as_ref()
+                    .map(|(_, _, _, done)| *done)
+                    .unwrap_or(false);
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui.button("Cancel").outline().clicked() {
+                        qr_close = true;
+                    }
+                    if ui.button("改用配对码").ghost().clicked() {
+                        qr_use_code = true;
+                    }
+                    if !finished && ui.button("重新生成").outline().clicked() {
+                        qr_regen = true;
+                    }
+                    if finished && ui.button("完成").primary().clicked() {
+                        qr_close = true;
+                    }
+                });
+            });
+        if qr_regen {
+            self.start_qr_pairing();
+            ui.open_dialog("pair_qr");
+        } else if qr_use_code {
+            self.cancel_qr();
+            ui.close_dialog("pair_qr");
+            ui.open_dialog("pair");
+        } else if qr_close {
+            self.cancel_qr();
+            ui.close_dialog("pair_qr");
+        }
+
         let mut pair_now = false;
         ui.dialog("pair").title("Pair with device").children(|ui| {
             let theme = ui.theme();

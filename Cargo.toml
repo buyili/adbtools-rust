@@ -6,6 +6,8 @@ description = "ADB / Scrcpy GUI for Android developers, written in Rust with CPU
 
 [dependencies]
 cpui = "0.2.1"
+# 只用来生成二维码矩阵，渲染到 cpui 位图由我们自己放大像素，不需要 image / svg 这些后端。
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "adbtools-rust"
