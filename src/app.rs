@@ -1666,6 +1666,10 @@ impl AdbTools {
         )
         .children(|ui| {
             let selected = self.selected_device();
+            // 安装 / 推送都要目标设备；没选中时按钮留在原位变灰，而不是整排消失。
+            let has_device = selected
+                .as_ref()
+                .is_some_and(|device| device.connected && device.state == DevState::Device);
             match &selected {
                 Some(device) => {
                     ui.row().w_fill().justify_between().items_center().children(|ui| {
@@ -1676,64 +1680,77 @@ impl AdbTools {
                                 .text_color(theme.muted_foreground)
                                 .truncate();
                         });
-                        ui.row().gap(6).items_center().children(|ui| {
-                            if ui
-                                .button("Install")
-                                .primary()
-                                .small()
-                                .icon(IconName::UploadLine)
-                                .tooltip("安装选中的 APK")
-                                .clicked()
-                            {
-                                self.install_files();
-                            }
-                            if ui
-                                .button("Pick APK")
-                                .outline()
-                                .small()
-                                .icon(IconName::FilePlus)
-                                .clicked()
-                            {
-                                self.install_after_pick = true;
-                                ui.show_file_dialog(
-                                    "apk",
-                                    FileDialog::open_files()
-                                        .title("选择 APK")
-                                        .filter("Android 安装包", &["apk"]),
-                                );
-                            }
-                            if ui
-                                .button("Push")
-                                .outline()
-                                .small()
-                                .icon(IconName::Upload)
-                                .tooltip("把文件推到 /sdcard/ADBTools/")
-                                .clicked()
-                            {
-                                self.push_files();
-                            }
-                            if ui.button("Add Files").ghost().small().clicked() {
-                                self.push_after_pick = true;
-                                ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
-                            }
-                        });
                     });
                     ui.separator();
                 }
                 None => {
-                    ui.text("选一台设备后可以安装 APK、推送文件")
+                    ui.text("未选择设备，点上面列表里的设备行")
                         .text_sm()
                         .text_color(theme.muted_foreground);
                 }
             }
 
             ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text(format!("Files（{}）", self.files.len()))
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-                if !self.files.is_empty() && ui.button("Clear").ghost().small().clicked() {
-                    self.files.clear();
-                }
+                ui.row().gap(6).items_center().children(|ui| {
+                    ui.text(format!("Files（{}）", self.files.len()))
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                    if !self.files.is_empty() && ui.button("Clear").ghost().small().clicked() {
+                        self.files.clear();
+                    }
+                });
+                // 常驻工具栏：从左到右按「加文件 → 推送 → 安装」排，主操作最右。
+                ui.row().gap(6).items_center().children(|ui| {
+                    if ui
+                        .button("Add Files")
+                        .ghost()
+                        .small()
+                        .tooltip("把文件加入列表")
+                        .clicked()
+                    {
+                        self.push_after_pick = true;
+                        ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
+                    }
+                    if ui
+                        .button("Pick APK")
+                        .outline()
+                        .small()
+                        .icon(IconName::FilePlus)
+                        .disabled(!has_device)
+                        .tooltip("选择 APK 并安装")
+                        .clicked()
+                    {
+                        self.install_after_pick = true;
+                        ui.show_file_dialog(
+                            "apk",
+                            FileDialog::open_files()
+                                .title("选择 APK")
+                                .filter("Android 安装包", &["apk"]),
+                        );
+                    }
+                    if ui
+                        .button("Push")
+                        .outline()
+                        .small()
+                        .icon(IconName::Upload)
+                        .disabled(!has_device)
+                        .tooltip("把列表里的文件推到 /sdcard/ADBTools/")
+                        .clicked()
+                    {
+                        self.push_files();
+                    }
+                    if ui
+                        .button("Install")
+                        .primary()
+                        .small()
+                        .icon(IconName::UploadLine)
+                        .disabled(!has_device)
+                        .tooltip("安装列表里的 APK")
+                        .clicked()
+                    {
+                        self.install_files();
+                    }
+                });
             });
 
             let hovering = ui.files_hovering();
