@@ -1670,9 +1670,10 @@ impl AdbTools {
             let has_device = selected
                 .as_ref()
                 .is_some_and(|device| device.connected && device.state == DevState::Device);
-            match &selected {
-                Some(device) => {
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
+            // 顶行：左是当前设备，右是这台设备上的操作。没选中设备时按钮留在原位变灰。
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                match &selected {
+                    Some(device) => {
                         ui.column().gap(1).children(|ui| {
                             ui.text(device.display_name()).font_semibold().truncate();
                             ui.text(format!("{} · {}", device.serial, device.state.label()))
@@ -1680,26 +1681,14 @@ impl AdbTools {
                                 .text_color(theme.muted_foreground)
                                 .truncate();
                         });
-                    });
-                    ui.separator();
-                }
-                None => {
-                    ui.text("未选择设备，点上面列表里的设备行")
-                        .text_sm()
-                        .text_color(theme.muted_foreground);
-                }
-            }
-
-            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.row().gap(6).items_center().children(|ui| {
-                    ui.text(format!("Files（{}）", self.files.len()))
-                        .text_sm()
-                        .text_color(theme.muted_foreground);
-                    if !self.files.is_empty() && ui.button("Clear").ghost().small().clicked() {
-                        self.files.clear();
                     }
-                });
-                // 常驻工具栏：从左到右按「加文件 → 推送 → 安装」排，主操作最右。
+                    None => {
+                        ui.text("未选择设备，点上面列表里的设备行")
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                }
+                // 从左到右按「加文件 → 选 APK → 推送 → 安装」排，主操作最右。
                 ui.row().gap(6).items_center().children(|ui| {
                     if ui
                         .button("Add Files")
@@ -1751,6 +1740,18 @@ impl AdbTools {
                         self.install_files();
                     }
                 });
+            });
+            if selected.is_some() {
+                ui.separator();
+            }
+
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text(format!("Files（{}）", self.files.len()))
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                if !self.files.is_empty() && ui.button("Clear").ghost().small().clicked() {
+                    self.files.clear();
+                }
             });
 
             let hovering = ui.files_hovering();
