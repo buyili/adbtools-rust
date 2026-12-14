@@ -1,5 +1,6 @@
 //! 主界面：左侧设备与文件，右侧 scrcpy 选项与命令控制台。
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -1483,6 +1484,10 @@ impl AdbTools {
         let serial = device.serial.clone();
         let is_history = device.origin == Origin::History;
         let is_mdns = device.origin == Origin::Mdns;
+        // 只有在线设备能选中：历史记录和 mDNS 只是地址，选中了也没有可执行的操作。
+        let selectable = online;
+        // 行内按钮被点过就记一笔，避免「点 Scrcpy 顺手把选中取消了」。
+        let acted = Cell::new(false);
 
         let (_, response) = ui
             .container(
@@ -1537,6 +1542,7 @@ impl AdbTools {
                         .tooltip("开启无线调试端口 5555")
                         .clicked()
                     {
+                        acted.set(true);
                         self.run_tcpip(&serial);
                     }
                     if ui
@@ -1546,6 +1552,7 @@ impl AdbTools {
                         .tooltip("开启端口并连接到当前 Wi-Fi")
                         .clicked()
                     {
+                        acted.set(true);
                         self.switch_to_wifi(&serial);
                     }
                 }
@@ -1557,6 +1564,7 @@ impl AdbTools {
                         .icon(IconName::PlaySquare)
                         .clicked()
                 {
+                    acted.set(true);
                     self.launch_scrcpy(&serial, Vec::new());
                 }
                 if show_disconnect
@@ -1570,6 +1578,7 @@ impl AdbTools {
                         .tooltip("断开连接")
                         .clicked()
                 {
+                    acted.set(true);
                     self.disconnect_device(&serial);
                 }
                 if online {
@@ -1581,18 +1590,22 @@ impl AdbTools {
                         .icon_only()
                         .tooltip("更多")
                         .response();
+                    acted.set(acted.get() || more.clicked());
                     ui.popover(&more).children(|ui| {
                         if ui.menu_item("重命名设备").clicked() {
+                            acted.set(true);
                             self.rename_serial = Some(serial.clone());
                             self.rename_buf = device.custom_name.clone().unwrap_or_default();
                             ui.open_dialog("rename");
                             ui.close_popover();
                         }
                         if ui.menu_item("启动 Shizuku").clicked() {
+                            acted.set(true);
                             self.run_shizuku(&serial);
                             ui.close_popover();
                         }
                         if ui.menu_item("启动 Brevent").clicked() {
+                            acted.set(true);
                             self.run_brevent(&serial);
                             ui.close_popover();
                         }
@@ -1601,6 +1614,7 @@ impl AdbTools {
                 if !online {
                     if is_history || is_mdns {
                         if ui.button("Connect").outline().small().clicked() {
+                            acted.set(true);
                             self.connect_host(&serial);
                         }
                         if is_history
@@ -1613,6 +1627,7 @@ impl AdbTools {
                                 .tooltip("从历史里删除")
                                 .clicked()
                         {
+                            acted.set(true);
                             self.remove_history(&serial);
                         }
                     } else {
@@ -1623,10 +1638,17 @@ impl AdbTools {
                 }
             });
 
-        // 历史只是「连过的地址」，本身没有设备可操作，点不出选中态；
-        // 不给整行挂 tooltip（浮层会盖住下面几行），改成标题下方一句常驻说明。
-        if !is_history && response.clicked() {
-            self.selected = Some(serial);
+        // 可选中行给手型，其余保持箭头：从上面滑下来时手型不会残留。
+        if selectable {
+            if response.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            // 点行内按钮不算选中操作；只有点空白/文字区才切换选中，再点一次取消。
+            if response.clicked() && !acted.get() {
+                self.selected = if selected { None } else { Some(serial) };
+            }
+        } else if response.hovered() {
+            ui.set_cursor(CursorIcon::Default);
         }
     }
 
