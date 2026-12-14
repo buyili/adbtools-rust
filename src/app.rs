@@ -1412,26 +1412,29 @@ impl AdbTools {
                 }
             });
 
-            // 在线设备
+            // 在线设备与历史 / mDNS 共用一个滚动区：设备少时历史紧跟着走，
+            // 不会被固定高度的设备区推到屏幕下半截去。
             let online: Vec<Device> = self.connected.clone();
-            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text(format!("Devices（{}）", online.len())).font_semibold();
-                if ui
-                    .button("")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Refresh)
-                    .icon_only()
-                    .tooltip("立即刷新")
-                    .clicked()
-                {
-                    self.refresh(true);
-                }
-            });
-            ui.container(Style::column().w_fill().h(Sizing::Grow(3.0)))
+            let history = self.history_view();
+            let mdns = self.mdns_view();
+            ui.container(Style::column().w_fill().h(Sizing::Grow(5.0)))
                 .children(|ui| {
                     ui.scroll().fill().children(|ui| {
                         ui.column().w_fill().gap(2).children(|ui| {
+                            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                                ui.text(format!("Devices（{}）", online.len())).font_semibold();
+                                if ui
+                                    .button("")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Refresh)
+                                    .icon_only()
+                                    .tooltip("立即刷新")
+                                    .clicked()
+                                {
+                                    self.refresh(true);
+                                }
+                            });
                             if online.is_empty() {
                                 ui.text("没有发现设备。检查 USB 调试，或用上面的 Connect 连无线设备。")
                                     .text_sm()
@@ -1440,31 +1443,22 @@ impl AdbTools {
                             for device in &online {
                                 self.device_row(ui, device);
                             }
-                        });
-                    });
-                });
 
-            // 历史 / mDNS
-            let history = self.history_view();
-            let mdns = self.mdns_view();
-            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text(format!("Previously connected（{}）", history.len()))
-                    .font_semibold();
-                if let Some(note) = &self.mdns_note {
-                    ui.text(note.clone())
-                        .text_sm()
-                        .text_color(theme.muted_foreground);
-                }
-            });
-            if !history.is_empty() {
-                ui.text("历史记录只保存地址，点 Connect 连上后才能操作")
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-            }
-            ui.container(Style::column().w_fill().h(Sizing::Grow(2.0)))
-                .children(|ui| {
-                    ui.scroll().fill().children(|ui| {
-                        ui.column().w_fill().gap(2).children(|ui| {
+                            ui.separator();
+                            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                                ui.text(format!("Previously connected（{}）", history.len()))
+                                    .font_semibold();
+                                if let Some(note) = &self.mdns_note {
+                                    ui.text(note.clone())
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground);
+                                }
+                            });
+                            if !history.is_empty() {
+                                ui.text("历史记录只保存地址，点 Connect 连上后才能操作")
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
+                            }
                             for device in &mdns {
                                 self.device_row(ui, device);
                             }
