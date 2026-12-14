@@ -1663,7 +1663,7 @@ impl AdbTools {
         ui.container(
             Style::column()
                 .w_fill()
-                .h(Sizing::Grow(3.0))
+                .h(Sizing::Grow(4.0))
                 .gap(6)
                 .p(10)
                 .bg(theme.surface)
@@ -1761,56 +1761,68 @@ impl AdbTools {
             });
 
             let hovering = ui.files_hovering();
-            ui.container(
-                Style::column()
-                    .w_fill()
-                    .h(Sizing::Grow(1.0))
-                    .p(8)
-                    .gap(2)
-                    .bg(if hovering { theme.muted } else { theme.background })
-                    .rounded(theme.radius_sm)
-                    .border(1.0, if hovering { theme.accent } else { theme.border }),
-            )
-            .children(|ui| {
-                let files = self.files.clone();
-                if files.is_empty() {
-                    ui.text("把 APK 或任意文件拖进这个框")
-                        .text_sm()
-                        .text_color(theme.muted_foreground);
-                }
-                ui.scroll().fill().children(|ui| {
-                    ui.column().w_fill().gap(1).children(|ui| {
-                        for (index, file) in files.iter().enumerate() {
-                            let name = file_name(file);
-                            let full = file.display().to_string();
-                            ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                // 名称一行、完整路径一行：路径多半比框宽，截断后靠 tooltip 兜底。
-                                ui.column().w(Sizing::Grow(1.0)).children(|ui| {
-                                    ui.text(&name).text_sm().font_medium().w_fill().truncate();
-                                    ui.text(&full)
-                                        .text_sm()
-                                        .mono()
-                                        .w_fill()
-                                        .truncate()
-                                        .text_color(theme.muted_foreground)
-                                        .tooltip(full.clone());
+            let empty = self.files.is_empty();
+            let (_, box_response) = ui
+                .container(
+                    Style::column()
+                        .w_fill()
+                        .h(Sizing::Grow(1.0))
+                        .p(8)
+                        .gap(2)
+                        .bg(if hovering { theme.muted } else { theme.background })
+                        .rounded(theme.radius_sm)
+                        .border(1.0, if hovering { theme.accent } else { theme.border }),
+                )
+                .children_with_response(|ui| {
+                    let files = self.files.clone();
+                    if files.is_empty() {
+                        ui.text("点击这里添加文件，或把 APK / 任意文件拖进这个框")
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                    ui.scroll().fill().children(|ui| {
+                        ui.column().w_fill().gap(1).children(|ui| {
+                            for (index, file) in files.iter().enumerate() {
+                                let name = file_name(file);
+                                let full = file.display().to_string();
+                                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                    // 名称一行、完整路径一行：路径多半比框宽，截断后靠 tooltip 兜底。
+                                    ui.column().w(Sizing::Grow(1.0)).children(|ui| {
+                                        ui.text(&name).text_sm().font_medium().w_fill().truncate();
+                                        ui.text(&full)
+                                            .text_sm()
+                                            .mono()
+                                            .w_fill()
+                                            .truncate()
+                                            .text_color(theme.muted_foreground)
+                                            .tooltip(full.clone());
+                                    });
+                                    if ui
+                                        .button("")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::Trash)
+                                        .icon_only()
+                                        .tooltip("从列表移除")
+                                        .clicked()
+                                    {
+                                        self.files.remove(index);
+                                    }
                                 });
-                                if ui
-                                    .button("")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Trash)
-                                    .icon_only()
-                                    .tooltip("从列表移除")
-                                    .clicked()
-                                {
-                                    self.files.remove(index);
-                                }
-                            });
-                        }
+                            }
+                        });
                     });
                 });
-            });
+
+            // 空列表时整块可点：直接打开文件选择框，不用去右上角找按钮。
+            if empty {
+                if box_response.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if box_response.clicked() {
+                    ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
+                }
+            }
 
             let dropped: Vec<PathBuf> = ui.dropped_files().to_vec();
             if !dropped.is_empty() {
