@@ -147,7 +147,6 @@ pub struct AdbTools {
     rename_buf: String,
 
     install_after_pick: bool,
-    push_after_pick: bool,
 
     /// 选中的设备上装了哪些应用，key 是 serial，给包名补全用。
     packages: HashMap<String, Vec<String>>,
@@ -214,7 +213,6 @@ impl AdbTools {
             rename_serial: None,
             rename_buf: String::new(),
             install_after_pick: false,
-            push_after_pick: false,
             packages: HashMap::new(),
             pkg_requests: HashSet::new(),
             hint_pick: 0,
@@ -1694,10 +1692,10 @@ impl AdbTools {
                         .button("Add Files")
                         .ghost()
                         .small()
-                        .tooltip("把文件加入列表")
+                        .tooltip("只加入列表，不推送；推送点右边的 Push")
                         .clicked()
                     {
-                        self.push_after_pick = true;
+                        // 单纯加文件：不设 push_after_pick，选完只入列。
                         ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
                     }
                     if ui
@@ -2607,11 +2605,8 @@ impl App for AdbTools {
             .file_dialog_result("push")
             .map(|paths| paths.to_vec());
         if let Some(paths) = push_pick {
+            // 只入列，推送要用户再点 Push。
             self.add_files(paths);
-            if self.push_after_pick {
-                self.push_after_pick = false;
-                self.push_files();
-            }
         }
 
         if let Some((text, error)) = self.toast.take() {
