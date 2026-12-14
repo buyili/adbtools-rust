@@ -1775,11 +1775,19 @@ impl AdbTools {
                 ui.scroll().w_fill().children(|ui| {
                     ui.column().w_fill().gap(1).children(|ui| {
                         for (index, file) in files.iter().enumerate() {
+                            let name = file_name(file);
+                            let full = file.display().to_string();
                             ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                ui.text(file_name(file))
-                                    .text_sm()
-                                    .w_fill()
-                                    .truncate();
+                                // 名称一行、完整路径一行：路径多半比框宽，截断后靠 tooltip 兜底。
+                                ui.column().w(Sizing::Grow(1.0)).children(|ui| {
+                                    ui.text(&name).text_sm().font_medium().truncate();
+                                    ui.text(&full)
+                                        .text_sm()
+                                        .mono()
+                                        .truncate()
+                                        .text_color(theme.muted_foreground)
+                                        .tooltip(full.clone());
+                                });
                                 if ui
                                     .button("")
                                     .ghost()
