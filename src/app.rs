@@ -1443,6 +1443,11 @@ impl AdbTools {
                         .text_color(theme.muted_foreground);
                 }
             });
+            if !history.is_empty() {
+                ui.text("历史记录只保存地址，点 Connect 连上后才能操作")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+            }
             ui.container(Style::column().w_fill().h(Sizing::Grow(2.0)))
                 .children(|ui| {
                     ui.scroll().fill().children(|ui| {
@@ -1618,10 +1623,9 @@ impl AdbTools {
                 }
             });
 
-        if is_history {
-            // 历史只是「连过的地址」，本身没有设备可操作，点不出选中态。
-            ui.tooltip(&response, "历史记录，点 Connect 连上后才能操作");
-        } else if response.clicked() {
+        // 历史只是「连过的地址」，本身没有设备可操作，点不出选中态；
+        // 不给整行挂 tooltip（浮层会盖住下面几行），改成标题下方一句常驻说明。
+        if !is_history && response.clicked() {
             self.selected = Some(serial);
         }
     }
