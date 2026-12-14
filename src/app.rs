@@ -695,10 +695,24 @@ impl AdbTools {
     }
 
     fn add_files(&mut self, paths: Vec<PathBuf>) {
+        let mut added = 0usize;
+        let mut skipped = 0usize;
         for path in paths {
-            if path.is_file() && !self.files.contains(&path) {
-                self.files.push(path);
+            if !path.is_file() {
+                skipped += 1;
+                continue;
             }
+            if self.files.contains(&path) {
+                skipped += 1;
+                continue;
+            }
+            self.files.push(path);
+            added += 1;
+        }
+        if added > 0 {
+            self.notice(format!("已加入 {added} 个文件"), false);
+        } else if skipped > 0 {
+            self.notice("没有新文件可加入（已在列表里或不存在）", true);
         }
     }
 
@@ -1770,7 +1784,7 @@ impl AdbTools {
                         .text_sm()
                         .text_color(theme.muted_foreground);
                 }
-                ui.scroll().w_fill().children(|ui| {
+                ui.scroll().fill().children(|ui| {
                     ui.column().w_fill().gap(1).children(|ui| {
                         for (index, file) in files.iter().enumerate() {
                             let name = file_name(file);
@@ -1778,10 +1792,11 @@ impl AdbTools {
                             ui.row().w_fill().items_center().gap(6).children(|ui| {
                                 // 名称一行、完整路径一行：路径多半比框宽，截断后靠 tooltip 兜底。
                                 ui.column().w(Sizing::Grow(1.0)).children(|ui| {
-                                    ui.text(&name).text_sm().font_medium().truncate();
+                                    ui.text(&name).text_sm().font_medium().w_fill().truncate();
                                     ui.text(&full)
                                         .text_sm()
                                         .mono()
+                                        .w_fill()
                                         .truncate()
                                         .text_color(theme.muted_foreground)
                                         .tooltip(full.clone());
