@@ -96,6 +96,13 @@ struct Example {
     need_device: bool,
 }
 
+/// Output 区滚动到哪一头。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputJump {
+    Top,
+    Bottom,
+}
+
 pub struct AdbTools {
     cfg: Config,
     adb: Adb,
@@ -167,6 +174,9 @@ pub struct AdbTools {
     output_dialog: Option<(String, String)>,
     /// 高危命令重跑前的确认框：(命令, 重跑载荷)。
     pending_rerun: Option<(String, Rerun)>,
+    /// Output 区要跳到哪一头，渲染完滚动区当帧执行掉。标题行在滚动区上面，
+    /// 点按钮时滚动区还没建，只能先记下来。
+    output_jump: Option<OutputJump>,
 
     /// 别的实例（右键菜单又开一个文件）转过来的路径。
     incoming: Receiver<PathBuf>,
@@ -228,6 +238,7 @@ impl AdbTools {
             toast: None,
             output_dialog: None,
             pending_rerun: None,
+            output_jump: None,
             incoming,
             shell_menu: None,
         }
@@ -2283,6 +2294,31 @@ impl AdbTools {
                             .text_sm()
                             .text_color(theme.muted_foreground);
                     }
+                    // 列表是倒序的（最新一条在最上面），所以「顶部」是最新，「底部」是最早。
+                    if ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ArrowUp)
+                        .icon_only()
+                        .tooltip("滚动到顶部（最新一条）")
+                        .disabled(self.tasks.is_empty())
+                        .clicked()
+                    {
+                        self.output_jump = Some(OutputJump::Top);
+                    }
+                    if ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ArrowDown)
+                        .icon_only()
+                        .tooltip("滚到底部（最早一条）")
+                        .disabled(self.tasks.is_empty())
+                        .clicked()
+                    {
+                        self.output_jump = Some(OutputJump::Bottom);
+                    }
                     if ui
                         .button("Clear")
                         .ghost()
@@ -2295,6 +2331,9 @@ impl AdbTools {
                     }
                 });
             });
+            // 滚动区的 response 要留着给标题行那两下用：cpui 的滚动状态挂在 scroll 自己身上，
+            // 外框的 response 不是同一个 id。
+            let mut output_scroll = None;
             ui.container(
                 Style::column()
                     .w_fill()
@@ -2311,14 +2350,23 @@ impl AdbTools {
                         .text_sm()
                         .text_color(theme.muted_foreground);
                 }
-                ui.scroll().fill().children(|ui| {
+                let (_, area) = ui.scroll().fill().children_with_response(|ui| {
                     ui.column().w_fill().gap(8).children(|ui| {
                         for task in tasks.iter().rev() {
                             self.task_view(ui, task);
                         }
                     });
                 });
+                output_scroll = Some(area);
             });
+
+            // 标题行点的那两下，等滚动区建好当帧就跳过去。
+            if let (Some(edge), Some(area)) = (self.output_jump.take(), output_scroll) {
+                match edge {
+                    OutputJump::Top => ui.set_scroll_offset(&area, 0),
+                    OutputJump::Bottom => ui.scroll_to_end(&area),
+                }
+            }
         });
     }
 
