@@ -1,20 +1,23 @@
 //! 单实例：第二次启动（比如从右键菜单再打开一个文件）把路径转给已在跑的窗口。
 //!
-//! 对齐 Flutter 版 `main.dart` 的做法：主实例绑 `127.0.0.1:6665/6666`（Debug / Release
-//! 各一个端口，两份能同时开），后来的实例把文件路径逐行写进 socket 就退出。
-//! 主实例收到后交给界面，排进待安装列表并把窗口拉到前台。
+//! 主实例绑 `127.0.0.1:6765/6766`（Debug / Release 各一个端口，两份能同时开），后来的
+//! 实例把文件路径逐行写进 socket 就退出。主实例收到后交给界面，排进待安装列表并把窗口
+//! 拉到前台。
+//!
+//! 端口刻意**避开 Flutter 版的 6665/6666**：两个版本可以同时开着，右键菜单里每个版本各有
+//! 自己的注册项，如果共用端口，先起来的那个会把文件收走，另一个永远收不到。
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 
-/// Debug 与 Release 分开，互不干扰。
+/// Debug 与 Release 分开，互不干扰；整体让开 Flutter 版占的 6665/6666。
 pub fn port() -> u16 {
     if cfg!(debug_assertions) {
-        6665
+        6765
     } else {
-        6666
+        6766
     }
 }
 
