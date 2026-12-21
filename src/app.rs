@@ -28,7 +28,11 @@ enum Msg {
         devices: Vec<Device>,
         raw: String,
     },
-    Mdns(Result<Vec<adb::MdnsService>, String>),
+    /// `manual` 表示是用户点了刷新按钮，还是 30 秒的自动节流扫的。
+    Mdns {
+        result: Result<Vec<adb::MdnsService>, String>,
+        manual: bool,
+    },
     Packages {
         serial: String,
         list: Vec<String>,
@@ -115,7 +119,11 @@ pub struct AdbTools {
 
     connected: Vec<Device>,
     mdns: Vec<Device>,
+    /// 扫描失败时的错误首行；成功时清空。数量不存这里 —— 列表会按「已连接」过滤，
+    /// 存下来的数字和界面上看到的条数会对不上，渲染时用过滤后的长度算。
     mdns_note: Option<String>,
+    /// 是否已经扫过至少一次，没扫过就别在标题右侧写「发现 0 台」。
+    mdns_scanned: bool,
 
     tasks: Vec<CmdTask>,
     files: Vec<PathBuf>,
@@ -190,6 +198,7 @@ impl AdbTools {
             connected: Vec::new(),
             mdns: Vec::new(),
             mdns_note: None,
+            mdns_scanned: false,
             tasks: Vec::new(),
             files: initial_files.into_iter().filter(|path| path.is_file()).collect(),
             tx,
@@ -283,8 +292,8 @@ impl AdbTools {
         if due && !self.refreshing {
             self.refresh(false);
         }
-        if self.last_scan.elapsed() > Duration::from_secs(30) && !self.scanning {
-            self.scan_mdns();
+        if self.last_scan.elapsed() > Duration::from_secs(30) {
+            self.scan_mdns(false);
         }
         self.load_packages();
         ui.request_repaint_after(Duration::from_millis(500));
@@ -339,14 +348,19 @@ impl AdbTools {
         });
     }
 
-    fn scan_mdns(&mut self) {
+    /// 扫一次 `adb mdns services`。`manual` 是用户点了刷新按钮，自动节流传 `false`。
+    fn scan_mdns(&mut self, manual: bool) {
+        // 自动节流和连点都挡在这里：一个扫描要占住 adb 好几秒。
+        if self.scanning {
+            return;
+        }
         self.scanning = true;
         self.last_scan = Instant::now();
         let adb = self.adb.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
             let result = adb.mdns();
-            let _ = tx.send(Msg::Mdns(result));
+            let _ = tx.send(Msg::Mdns { result, manual });
             if let Some(waker) = waker {
                 waker.wake();
             }
@@ -410,13 +424,13 @@ impl AdbTools {
                         .filter(|serial| self.connected.iter().any(|d| &d.serial == serial));
                     self.merge_history();
                 }
-                Msg::Mdns(result) => {
+                Msg::Mdns { result, manual } => {
                     self.scanning = false;
                     match result {
                         Ok(services) => {
                             // 只要连接端口，配对端口连不上。
                             let mut seen = Vec::new();
-                            let mut list: Vec<Device> = services
+                            let list: Vec<Device> = services
                                 .into_iter()
                                 .filter(|service| service.kind.contains("_adb-tls-connect"))
                                 .filter(|service| {
@@ -435,17 +449,32 @@ impl AdbTools {
                                     ..Default::default()
                                 })
                                 .collect();
-                            // 已经连上的设备（同一台 IP）不重复列出来。
+                            // 原始结果全部留着：列表要不要显示由 `mdns_view` 按「已连接」
+                            // 过滤，这样「发现了几个」和「现在列几个」能分开算。
                             let connected: Vec<String> =
                                 self.connected.iter().map(|d| host_of(&d.serial)).collect();
-                            list.retain(|device| !connected.contains(&host_of(&device.serial)));
-                            self.mdns_note = Some(format!("mDNS：发现 {} 台", list.len()));
+                            let found = list
+                                .iter()
+                                .filter(|device| !connected.contains(&host_of(&device.serial)))
+                                .count();
+                            self.mdns_note = None;
+                            self.mdns_scanned = true;
                             self.mdns = list;
+                            if manual {
+                                self.notice(format!("mDNS 已刷新：发现 {found} 台"), false);
+                            }
                         }
                         Err(err) => {
-                            let first = err.lines().next().unwrap_or("mDNS 不可用");
+                            let first = err.lines().next().unwrap_or("mDNS 不可用").to_string();
                             self.mdns_note = Some(format!("mDNS：{first}"));
-                            self.mdns.clear();
+                            self.mdns_scanned = true;
+                            // 自动扫描失败照旧清空；手动刷新失败保留上次结果，
+                            // 免得点一下就以为设备全掉线了。
+                            if !manual {
+                                self.mdns.clear();
+                            } else {
+                                self.notice(format!("mDNS 刷新失败：{first}"), true);
+                            }
                         }
                     }
                 }
@@ -1355,18 +1384,101 @@ impl AdbTools {
             ui.row().gap(8).items_center().children(|ui| {
                 ui.icon(IconName::Smartphone).text_color(theme.accent);
                 ui.heading("ADB Tools");
+                ui.text(format!("v{VERSION}"))
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
                 let online = self.connected.iter().filter(|device| device.connected).count();
                 ui.text(format!("{online} 台在线"))
                     .text_sm()
                     .text_color(theme.muted_foreground);
             });
             ui.row().gap(6).items_center().children(|ui| {
+                self.env_badge(ui);
+                self.shell_menu_button(ui);
+                if ui.button("About").link().small().clicked() {
+                    ui.open_dialog("about");
+                }
                 if ui.button("Exit").ghost().small().clicked() {
                     ui.open_dialog("exit");
                 }
             });
         });
         ui.separator();
+    }
+
+    /// 顶栏右侧：adb / scrcpy 的就绪状态。
+    ///
+    /// 两条完整路径在 900px 最小宽度下会把按钮挤出去，所以正常时收成一个「环境」按钮，
+    /// 路径放在 tooltip 和「环境」对话框里；真缺东西才把问题直接写在顶栏上。
+    fn env_badge(&mut self, ui: &mut Ui<'_>) {
+        let theme = ui.theme();
+        // 只认 `self.adb` 真正会执行的那个路径：启动时可能解析到内置 exe，之后它被挪走
+        // 但 PATH 里还有别的 adb，此时 `which` 有值不代表这台 app 调得动。反过来，
+        // 解析结果就是 `adb` 这个名字时，才是真的走 PATH。
+        let adb_missing = if self.adb.exe == "adb" {
+            which("adb").is_none()
+        } else {
+            !Path::new(&self.adb.exe).is_file()
+        };
+        if adb_missing {
+            // 缺 adb 是硬故障，直接把红字写在顶栏上；按钮仍然留着，好在对话框里重新检测。
+            ui.text("找不到 adb").text_sm().text_color(theme.danger);
+        }
+        let scrcpy_text = match &self.scrcpy_exe {
+            Some(exe) => short_path(exe),
+            None => "未找到（投屏不可用）".to_string(),
+        };
+        let adb_text = if adb_missing {
+            "未找到".to_string()
+        } else {
+            short_path(&self.adb.exe)
+        };
+        let tip = format!("adb: {adb_text} · scrcpy: {scrcpy_text}");
+        if ui
+            .button("环境")
+            .icon(if adb_missing {
+                IconName::PlusCircle
+            } else {
+                IconName::Check
+            })
+            .link()
+            .small()
+            .tooltip(tip)
+            .clicked()
+        {
+            ui.open_dialog("env");
+        }
+        if self.scrcpy_exe.is_none() {
+            ui.text("scrcpy 未找到").text_sm().text_color(theme.warning);
+        }
+    }
+
+    /// 顶栏右侧的资源管理器右键菜单入口：图标带状态（勾 = 已注册，加号 = 没装），
+    /// 点开是管理对话框。
+    fn shell_menu_button(&mut self, ui: &mut Ui<'_>) {
+        let state = self.shell_menu.get_or_insert_with(shell_menu::status);
+        let installed = state.installed();
+        let icon = if installed {
+            IconName::Check
+        } else {
+            IconName::PlusCircle
+        };
+        let tip = if installed {
+            "已注册「使用 ADBTools (Rust) 打开」，点击管理"
+        } else {
+            "在资源管理器右键菜单里添加「使用 ADBTools (Rust) 打开」"
+        };
+        if ui
+            .button("右键菜单")
+            .icon(icon)
+            .link()
+            .small()
+            .tooltip(tip)
+            .clicked()
+        {
+            self.shell_menu = Some(shell_menu::status());
+            ui.open_dialog("shell_menu");
+        }
     }
 
     fn left_pane(&mut self, ui: &mut Ui<'_>, width: f32) {
@@ -1445,27 +1557,67 @@ impl AdbTools {
                             }
 
                             ui.separator();
+                            // 局域网自动发现的设备单独一块，右上角刷新只影响这一块。
                             ui.row().w_fill().justify_between().items_center().children(|ui| {
-                                ui.text(format!("Previously connected（{}）", history.len()))
+                                ui.text(format!("Local（mDNS）（{}）", mdns.len()))
                                     .font_semibold();
-                                if let Some(note) = &self.mdns_note {
-                                    ui.text(note.clone())
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground);
-                                }
+                                ui.row().gap(6).items_center().children(|ui| {
+                                    if self.scanning {
+                                        ui.text("扫描中…")
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground);
+                                    } else if let Some(note) = &self.mdns_note {
+                                        ui.text(note.clone())
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate();
+                                    } else if self.mdns_scanned {
+                                        // 数字按过滤后的列表算：连上的设备不再占一行，
+                                        // 这里跟着变 0，不会和标题里的条数打架。
+                                        ui.text(format!("发现 {} 台", mdns.len()))
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground);
+                                    }
+                                    if ui
+                                        .button("")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::Refresh)
+                                        .icon_only()
+                                        .tooltip("重新扫描局域网无线调试设备")
+                                        .disabled(self.scanning)
+                                        .clicked()
+                                    {
+                                        self.scan_mdns(true);
+                                    }
+                                });
                             });
+                            if mdns.is_empty() {
+                                // 列表为空有两种原因：真的没扫到，或者扫到的都连上了。
+                                ui.text(if self.mdns.is_empty() {
+                                    "没发现开启无线调试的设备，点右上角刷新重扫"
+                                } else {
+                                    "发现的设备都已经连接"
+                                })
+                                .text_sm()
+                                .text_color(theme.muted_foreground);
+                            }
+                            for device in &mdns {
+                                self.device_row(ui, device);
+                            }
+
+                            ui.separator();
+                            ui.text(format!("Previously connected（{}）", history.len()))
+                                .font_semibold();
                             if !history.is_empty() {
                                 ui.text("历史记录只保存地址，点 Connect 连上后才能操作")
                                     .text_sm()
                                     .text_color(theme.muted_foreground);
                             }
-                            for device in &mdns {
-                                self.device_row(ui, device);
-                            }
                             for device in &history {
                                 self.device_row(ui, device);
                             }
-                            if history.is_empty() && mdns.is_empty() {
+                            if history.is_empty() {
                                 ui.text("连过一次的无线设备会出现在这里")
                                     .text_sm()
                                     .text_color(theme.muted_foreground);
@@ -2233,67 +2385,6 @@ impl AdbTools {
         self.run_adb(display, args, Duration::from_secs(120));
     }
 
-    fn footer(&mut self, ui: &mut Ui<'_>) {
-        let theme = ui.theme();
-        ui.separator();
-        ui.row().w_fill().justify_between().items_center().children(|ui| {
-            ui.row().gap(12).items_center().children(|ui| {
-                // 右键菜单：图标带状态（勾 = 已注册，加号 = 没装），点开是管理对话框。
-                let state = self.shell_menu.get_or_insert_with(shell_menu::status);
-                let installed = state.installed();
-                let icon = if installed {
-                    IconName::Check
-                } else {
-                    IconName::PlusCircle
-                };
-                let tip = if installed {
-                    "已注册「使用 ADBTools (Rust) 打开」，点击管理"
-                } else {
-                    "在资源管理器右键菜单里添加「使用 ADBTools (Rust) 打开」"
-                };
-                let clicked = ui
-                    .button("右键菜单")
-                    .icon(icon)
-                    .link()
-                    .small()
-                    .tooltip(tip)
-                    .clicked();
-                if clicked {
-                    self.shell_menu = Some(shell_menu::status());
-                    ui.open_dialog("shell_menu");
-                }
-                let adb_missing = !Path::new(&self.adb.exe).is_file() && which("adb").is_none();
-                if adb_missing {
-                    ui.text("找不到 adb").text_sm().text_color(theme.danger);
-                } else {
-                    ui.text(format!("adb: {}", short_path(&self.adb.exe)))
-                        .text_sm()
-                        .text_color(theme.muted_foreground);
-                }
-                match &self.scrcpy_exe {
-                    Some(exe) => {
-                        ui.text(format!("scrcpy: {}", short_path(exe)))
-                            .text_sm()
-                            .text_color(theme.muted_foreground);
-                    }
-                    None => {
-                        ui.text("scrcpy: 未找到（投屏不可用）")
-                            .text_sm()
-                            .text_color(theme.warning);
-                    }
-                }
-            });
-            ui.row().gap(10).items_center().children(|ui| {
-                if ui.button("About").link().small().clicked() {
-                    ui.open_dialog("about");
-                }
-                ui.text(format!("v{VERSION}"))
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-            });
-        });
-    }
-
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
         // 二维码配对。画面先克隆出来，闭包里就不借 self 了。
         let qr_view = self.qr_view.clone();
@@ -2544,6 +2635,57 @@ impl AdbTools {
             );
         }
 
+        // 顶栏「环境」按钮点开的：adb / scrcpy 到底用的哪个文件。
+        let adb_exe = self.adb.exe.clone();
+        let scrcpy_exe = self.scrcpy_exe.clone();
+        let mut env_redetect = false;
+        ui.dialog("env").title("环境").children(|ui| {
+            let theme = ui.theme();
+            ui.text("adb（必需）")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            ui.text(adb_exe.clone())
+                .text_sm()
+                .mono()
+                .w_fill()
+                .selectable();
+            ui.text("scrcpy（投屏用）")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            match &scrcpy_exe {
+                Some(exe) => {
+                    ui.text(exe.clone())
+                        .text_sm()
+                        .mono()
+                        .w_fill()
+                        .selectable();
+                }
+                None => {
+                    ui.text("未找到，投屏不可用")
+                        .text_sm()
+                        .text_color(theme.warning);
+                }
+            }
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("Close").outline().clicked() {
+                    ui.close_dialog("env");
+                }
+                if ui.button("重新检测").primary().clicked() {
+                    env_redetect = true;
+                    ui.close_dialog("env");
+                }
+            });
+        });
+        if env_redetect {
+            self.adb = Adb::new(
+                resolve_tool(&self.cfg.adb_path, "adb", "tools/platform-tools/adb.exe")
+                    .unwrap_or_else(|| "adb".to_string()),
+            );
+            self.scrcpy_exe = resolve_tool(&self.cfg.scrcpy_path, "scrcpy", "tools/scrcpy/scrcpy.exe");
+            self.shell_menu = Some(shell_menu::status());
+            self.notice("已重新检测 adb / scrcpy", false);
+        }
+
         ui.dialog("about").title("ADB Tools").children(|ui| {
             let theme = ui.theme();
             ui.text(format!("版本 v{VERSION}")).font_medium();
@@ -2606,7 +2748,6 @@ impl App for AdbTools {
                         self.left_pane(ui, left_width);
                         self.right_pane(ui, right_width);
                     });
-                self.footer(ui);
             });
 
         self.dialogs(ui);

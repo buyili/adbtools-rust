@@ -277,26 +277,7 @@ settings get secure android_id";
     pub fn mdns(&self) -> Result<Vec<MdnsService>, String> {
         let out = self.run_timeout(&["mdns", "services"], Duration::from_secs(6));
         let text = out.text();
-        let mut services = Vec::new();
-        for line in out.stdout.lines() {
-            let mut parts = line.split_whitespace();
-            let (Some(instance), Some(kind), Some(address)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            if !address.contains(':') {
-                continue;
-            }
-            if address.starts_with("0.0.0.0") || address.starts_with("127.0.0.1") {
-                continue;
-            }
-            services.push(MdnsService {
-                kind: kind.to_string(),
-                address: address.to_string(),
-                instance: instance.to_string(),
-            });
-        }
+        let services: Vec<MdnsService> = out.stdout.lines().filter_map(parse_mdns_line).collect();
         if services.is_empty() && !text.contains("List of discovered mdns services") {
             if text.is_empty() {
                 return Err("mDNS 未返回结果".to_string());
@@ -433,6 +414,48 @@ pub fn is_mdns_service_serial(serial: &str) -> bool {
     serial.contains("_adb-tls-") || serial.contains("._tcp")
 }
 
+/// 解析 `adb mdns services` 的一行：实例名、服务类型、地址。
+///
+/// adb 的输出是 TAB 分隔的三列。同名服务有多条记录时，adb 会给实例名加 ` (2)` 这类
+/// 后缀，此时整行用空白一切就多出一列、前三列全部错位 —— 之前因此把带后缀的行（常常
+/// 正是新开的那个端口）整行丢掉，只留下旧端口的死地址。所以这里先按 TAB 切，
+/// 切不出来再退回空白切分并跳过 `(2)`。
+fn parse_mdns_line(line: &str) -> Option<MdnsService> {
+    let tabbed: Vec<&str> = line
+        .split('\t')
+        .map(str::trim)
+        .filter(|field| !field.is_empty())
+        .collect();
+    let (instance, kind, address) = if tabbed.len() >= 3 {
+        (tabbed[0], tabbed[1], tabbed[2])
+    } else {
+        let mut parts = line.split_whitespace().filter(|token| !is_dup_suffix(token));
+        (parts.next()?, parts.next()?, parts.next()?)
+    };
+    if !address.contains(':') {
+        return None;
+    }
+    if address.starts_with("0.0.0.0") || address.starts_with("127.0.0.1") {
+        return None;
+    }
+    Some(MdnsService {
+        kind: kind.to_string(),
+        address: address.to_string(),
+        instance: instance.to_string(),
+    })
+}
+
+/// `(2)` 这种是 adb 给重名服务加的序号，不是一列数据。
+fn is_dup_suffix(token: &str) -> bool {
+    let Some(inner) = token
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return false;
+    };
+    !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_digit())
+}
+
 fn clean(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty()
@@ -517,4 +540,48 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
         _ => {}
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod mdns_tests {
+    use super::parse_mdns_line;
+
+    #[test]
+    fn parses_tab_separated_row() {
+        let service =
+            parse_mdns_line("adb-4898d106-6o5tOo\t_adb-tls-connect._tcp\t192.168.1.117:39173")
+                .expect("TAB 分隔的正常行要解析出来");
+        assert_eq!(service.instance, "adb-4898d106-6o5tOo");
+        assert_eq!(service.kind, "_adb-tls-connect._tcp");
+        assert_eq!(service.address, "192.168.1.117:39173");
+    }
+
+    /// 真机实测：活着的是 39173，它只出现在带 ` (2)` 后缀的行里；旧代码把这类行丢了，
+    /// 只剩 37129 这个连不上的死端口。
+    #[test]
+    fn keeps_row_with_duplicate_suffix() {
+        let service =
+            parse_mdns_line("adb-4898d106-6o5tOo (2)\t_adb-tls-connect._tcp\t192.168.1.117:39173")
+                .expect("带 (2) 后缀的行不能丢");
+        assert_eq!(service.kind, "_adb-tls-connect._tcp");
+        assert_eq!(service.address, "192.168.1.117:39173");
+    }
+
+    #[test]
+    fn falls_back_to_whitespace_without_suffix() {
+        let service =
+            parse_mdns_line("adb-4898d106-6o5tOo (2) _adb-tls-connect._tcp 192.168.1.117:39173")
+                .expect("空格分隔也要兼容");
+        assert_eq!(service.instance, "adb-4898d106-6o5tOo");
+        assert_eq!(service.address, "192.168.1.117:39173");
+    }
+
+    #[test]
+    fn skips_header_and_unusable_rows() {
+        assert!(parse_mdns_line("List of discovered mdns services").is_none());
+        assert!(parse_mdns_line("adb-1\t_adb-tls-connect._tcp\t(no address)").is_none());
+        assert!(parse_mdns_line("adb-1\t_adb-tls-connect._tcp\t0.0.0.0:5555").is_none());
+        assert!(parse_mdns_line("adb-1\t_adb-tls-connect._tcp\t127.0.0.1:5555").is_none());
+        assert!(parse_mdns_line("").is_none());
+    }
 }
