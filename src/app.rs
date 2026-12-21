@@ -19,6 +19,7 @@ use crate::qr;
 use crate::scrcpy;
 use crate::shell_menu;
 use crate::store;
+use crate::tray;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -180,6 +181,14 @@ pub struct AdbTools {
 
     /// 别的实例（右键菜单又开一个文件）转过来的路径。
     incoming: Receiver<PathBuf>,
+    /// 托盘图标点出来的事件。窗口藏起来时没有帧，只能在 `App::update` 里收。
+    tray: Receiver<tray::Event>,
+    tray_tx: Sender<tray::Event>,
+    tray_started: bool,
+    /// 这一轮要藏到托盘（关闭按钮被拦下来了）。
+    hide_pending: bool,
+    /// 真的要退出（托盘的「退出」或顶栏 Exit）。
+    quit_pending: bool,
     /// Windows 右键菜单的注册状态，`None` 表示还没查过。
     shell_menu: Option<shell_menu::State>,
 }
@@ -188,6 +197,7 @@ impl AdbTools {
     /// `initial_files`：启动参数带进来的文件；`incoming`：别的实例转过来的路径。
     pub fn new(initial_files: Vec<PathBuf>, incoming: Receiver<PathBuf>) -> Self {
         let (tx, rx) = channel();
+        let (tray_tx, tray) = channel();
         let cfg = store::load();
         let adb_exe = resolve_tool(&cfg.adb_path, "adb", "tools/platform-tools/adb.exe")
             .unwrap_or_else(|| "adb".to_string());
@@ -240,6 +250,11 @@ impl AdbTools {
             pending_rerun: None,
             output_jump: None,
             incoming,
+            tray,
+            tray_tx,
+            tray_started: false,
+            hide_pending: false,
+            quit_pending: false,
             shell_menu: None,
         }
     }
@@ -3017,6 +3032,18 @@ impl AdbTools {
                         .text_color(theme.warning);
                 }
             }
+            // 关闭按钮的行为：藏到托盘还是直接退出。
+            let mut close_to_tray = self.cfg.close_to_tray;
+            if ui
+                .checkbox(&mut close_to_tray, "点关闭按钮时隐藏到托盘")
+                .changed()
+            {
+                self.cfg.close_to_tray = close_to_tray;
+                store::save(&self.cfg);
+            }
+            ui.text("托盘图标上左键唤回窗口，右键可以真正退出")
+                .text_sm()
+                .text_color(theme.muted_foreground);
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
                 if ui.button("Close").outline().clicked() {
                     ui.close_dialog("env");
@@ -3073,6 +3100,47 @@ impl AdbTools {
 }
 
 impl App for AdbTools {
+    /// 托盘事件、藏窗口、真退出都在这里办：窗口藏起来以后不再出帧，`ui()` 收不到东西。
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if !self.tray_started {
+            self.tray_started = true;
+            tray::start(self.tray_tx.clone(), Some(app.waker()));
+        }
+        for event in self.tray.try_iter() {
+            match event {
+                tray::Event::Open => {
+                    app.focus_window(Window::MAIN);
+                    // 藏着的这段时间没有帧，设备列表和 mDNS 都停在老状态上。
+                    self.refresh_due = true;
+                    self.last_refresh = Instant::now() - Duration::from_secs(60);
+                    self.last_scan = Instant::now() - Duration::from_secs(60);
+                }
+                tray::Event::Quit => self.quit_pending = true,
+            }
+        }
+        if std::mem::take(&mut self.hide_pending) {
+            app.hide_window(Window::MAIN);
+        }
+        if std::mem::take(&mut self.quit_pending) {
+            app.quit();
+        } else if app.windows().is_empty() {
+            app.quit();
+        }
+    }
+
+    fn close_requested(&mut self, window: Window) -> bool {
+        if window != Window::MAIN || !self.cfg.close_to_tray || self.quit_pending {
+            return true;
+        }
+        // 拦下关闭，改成藏到托盘。返回 false 之后不保证还有下一帧，
+        // 所以得自己 wake 一下，让 `update` 去 hide_window。
+        self.hide_pending = true;
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+        false
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.apply_theme(ui);
         crate::titlebar::sync(ui.theme().is_dark());

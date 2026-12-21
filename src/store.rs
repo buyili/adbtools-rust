@@ -53,6 +53,10 @@ fn serialize(config: &Config) -> String {
         "scrcpy.stayAwake={}\n",
         config.scrcpy.stay_awake as u8
     ));
+    out.push_str(&format!(
+        "window.closeToTray={}\n",
+        config.close_to_tray as u8
+    ));
     if !config.adb_path.trim().is_empty() {
         out.push_str(&format!("tool.adb={}\n", escape(&config.adb_path)));
     }
@@ -101,6 +105,7 @@ fn parse(text: &str) -> Config {
             "scrcpy.turnScreenOff" => config.scrcpy.turn_screen_off = value.trim() == "1",
             "scrcpy.showTouches" => config.scrcpy.show_touches = value.trim() == "1",
             "scrcpy.stayAwake" => config.scrcpy.stay_awake = value.trim() == "1",
+            "window.closeToTray" => config.close_to_tray = value.trim() == "1",
             "tool.adb" => config.adb_path = unescape(value),
             "tool.scrcpy" => config.scrcpy_path = unescape(value),
             "alias" => {

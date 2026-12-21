@@ -11,6 +11,7 @@ mod model;
 mod scrcpy;
 mod shell_menu;
 mod store;
+mod tray;
 
 use std::path::PathBuf;
 
@@ -150,5 +151,8 @@ fn main() -> Result<(), cpui::Error> {
     }
 
     titlebar::start();
-    cpui::run(options, app::AdbTools::new(initial_files, incoming))
+    let result = cpui::run(options, app::AdbTools::new(initial_files, incoming));
+    // 托盘线程不随窗口结束，得让它自己卸图标、退消息循环。
+    tray::stop();
+    result
 }

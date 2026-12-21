@@ -39,8 +39,10 @@ pub fn claim(files: Vec<PathBuf>) -> Option<(Vec<PathBuf>, Receiver<PathBuf>)> {
                             return;
                         }
                     }
-                    // 窗口可能在后台，收到就把人叫回来。
-                    crate::titlebar::bring_to_front();
+                    // 窗口可能藏在托盘里，收到就把人叫回来；托盘还没起来时退回到 FindWindow 那套。
+                    if !crate::tray::notify(crate::tray::Event::Open) {
+                        crate::titlebar::bring_to_front();
+                    }
                 }
             });
             Some((files, rx))

@@ -256,6 +256,8 @@ pub struct Config {
     pub adb_path: String,
     /// 手动指定的 scrcpy 路径（留空自动查找）。
     pub scrcpy_path: String,
+    /// 点窗口的关闭按钮时藏到托盘，而不是真退出。
+    pub close_to_tray: bool,
 }
 
 impl Default for Config {
@@ -267,6 +269,7 @@ impl Default for Config {
             scrcpy: ScrcpyOptions::default(),
             adb_path: String::new(),
             scrcpy_path: String::new(),
+            close_to_tray: true,
         }
     }
 }
