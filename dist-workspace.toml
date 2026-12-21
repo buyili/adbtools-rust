@@ -23,10 +23,12 @@ include = ["tools/"]
 allow-dirty = ["msi"]
 
 # Windows 代码签名：走 SSL.com eSigner 云签名，exe 和 MSI 都签。
-# 配好下面 4 个仓库 secret 后 CI 自动签；没配时 dist 只 WARN 一行跳过，发布照常继续：
+# 注意：**四个 secret 没配好之前不要打开这个开关**。CI 里 secret 是「存在但为空」，
+# dist 会认为签名已配置、直接调 eSigner，然后因为授权失败把整个构建判失败（实测过）。
+# 配好下面 4 个仓库 secret 后再把这一行加回来：
 #   SSLDOTCOM_USERNAME       SSL.com 账号邮箱
 #   SSLDOTCOM_PASSWORD       账号密码
 #   SSLDOTCOM_CREDENTIAL_ID  eSigner 证书的 credential id（账号只有一张证书时可留空）
 #   SSLDOTCOM_TOTP_SECRET    eSigner 绑定 TOTP 时给出的种子
-# 想先拿沙箱环境试，值改成 "test"。
-ssldotcom-windows-sign = "prod"
+# 想先拿沙箱环境试，值写 "test"。
+# ssldotcom-windows-sign = "prod"

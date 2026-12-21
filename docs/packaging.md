@@ -100,12 +100,14 @@ tag 必须是 `v<version>`，且与 `Cargo.toml` 一致，否则 plan 阶段就�
 | `SSLDOTCOM_CREDENTIAL_ID` | eSigner 证书的 credential id，账号只有一张证书时可留空 |
 | `SSLDOTCOM_TOTP_SECRET` | 绑定 eSigner 时给出的 TOTP 种子（不是 6 位验证码） |
 
-`dist-workspace.toml` 里 `ssldotcom-windows-sign = "prod"` 已经开着：
+`dist-workspace.toml` 里 `ssldotcom-windows-sign` **目前是注释掉的**，因为踩过一次坑：
 
-- 四个 secret 齐了 → CI 里 `sign-artifacts` 会把 exe 和 MSI 都签上，SmartScreen 不再报「未知发布者」；
-- 没配 → dist 只打一行 `WARN skipping codesigning`，**发布照常继续**，产物是未签名的。
+> CI 里 `${{ secrets.SSLDOTCOM_* }}` 即使没配也是「存在但为空字符串」，dist 的检查是「env 存在就签」，
+> 于是它会真的去调 eSigner，然后因为授权失败把整个 build 判失败：
+> `× failed to sign windows artifacts (status: exit code: 10)`、`Error: The provided authorization grant is invalid`。
+> 本地跑不会遇到——本地变量是「不存在」，dist 只 WARN 跳过。
 
-想先在沙箱验证流程，把值改成 `"test"`。换 Azure Artifact Signing 的话，配置换成：
+所以顺序是：**先把四个 secret 配进仓库，再把那一行取消注释并 `dist generate`**。四个齐了之后 `sign-artifacts` 会把 exe 和 MSI 都签上，SmartScreen 不再报「未知发布者」。想先在沙箱验证流程，值写 `"test"`。换 Azure Artifact Signing 的话，配置换成：
 
 ```toml
 [dist.azure-windows-sign]
