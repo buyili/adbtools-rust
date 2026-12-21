@@ -85,9 +85,17 @@ tag 必须是 `v<version>`，且与 `Cargo.toml` 一致，否则 plan 阶段就�
 - `toolsAdb`（`Bin\BinTools\BinToolsAdb`）—— `BDB843B4-…`
 - `toolsScrcpy`（`Bin\BinTools\BinToolsScrcpy`）—— `3624500B-…`
 
-这两个 Component 的 GUID 是固定的，**升级时不要改**（改了会出现旧版本文件残留）。同时 `dist-workspace.toml` 里写死了 `allow-dirty = ["msi"]`，否则 dist 一跑 generate 就把这两段覆盖掉。
+另外还有一段 `AppStartMenuShortcut`（`ProgramMenuFolder\AppStartMenuDir`，`532E2FAC-…`），负责开始菜单：
 
-代价是：`main.wxs` 不再受 dist 管理，以后升级到 WiX 4 或 dist 调整模板结构时，得把这 20 行手工搬过去。`[dist]` 里其他配置（版本、平台、签名）照常生效。
+```text
+所有用户 → 开始菜单 → ADB Tools\ADB Tools   →   %ProgramFiles%\adbtools-rust\bin\adbtools-rust.exe
+```
+
+MSI 是 perMachine，所以落到**全用户**开始菜单；快捷方式图标复用 `ProductICO`（`assets\app.ico`），`WorkingDirectory='Bin'` 保证从开始菜单启动时工作目录正确。卸载时 `RemoveFolder` 会把 `ADB Tools` 这个开始菜单目录一起删掉。改显示名就改 `AppStartMenuDir` 的 `Name` 和 `Shortcut` 的 `Name` 两处。
+
+这几个 Component 的 GUID 都是固定的，**升级时不要改**（改了会出现旧版本文件残留，开始菜单快捷方式也会重复）。同时 `dist-workspace.toml` 里写死了 `allow-dirty = ["msi"]`，否则 dist 一跑 generate 就把这几段覆盖掉。
+
+代价是：`main.wxs` 不再受 dist 管理，以后升级到 WiX 4 或 dist 调整模板结构时，得把这些手工段搬过去。`[dist]` 里其他配置（版本、平台、签名）照常生效。
 
 ## 代码签名
 

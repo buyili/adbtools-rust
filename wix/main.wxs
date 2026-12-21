@@ -160,7 +160,38 @@
                     </Directory>
                 </Directory>
             </Directory>
+
+            <!--
+              开始菜单：装完在「所有用户 → 开始菜单 → ADB Tools」里出现一个快捷方式。
+              MSI 是 perMachine（PrivilegesRequired=admin），所以 ProgramMenuFolder 就是
+              全用户开始菜单；快捷方式的目标是 bin\adbtools-rust.exe，图标用上面的 app.ico。
+              卸载时 RemoveFolder 把整个 ADB Tools 目录删掉，HKCU 那个键只是 KeyPath 占位。
+            -->
+            <Directory Id='ProgramMenuFolder'>
+                <Directory Id='AppStartMenuDir' Name='ADB Tools'/>
+            </Directory>
         </Directory>
+
+        <DirectoryRef Id='AppStartMenuDir'>
+            <Component Id='AppStartMenuShortcut' Guid='532E2FAC-E697-4C1C-8475-94979C8BAB5D'>
+                <Shortcut
+                    Id='StartMenuShortcut'
+                    Name='ADB Tools'
+                    Description='ADB / scrcpy GUI for Android developers'
+                    Target='[Bin]adbtools-rust.exe'
+                    WorkingDirectory='Bin'
+                    Icon='ProductICO'
+                    Advertise='no'/>
+                <RemoveFolder Id='RemoveAppStartMenuDir' On='uninstall'/>
+                <RegistryValue
+                    Root='HKCU'
+                    Key='Software\ADB Tools'
+                    Name='StartMenuShortcut'
+                    Type='integer'
+                    Value='1'
+                    KeyPath='yes'/>
+            </Component>
+        </DirectoryRef>
 
         <Feature
             Id='Binaries'
@@ -181,6 +212,7 @@
             <ComponentRef Id='binary0'/>
             <ComponentRef Id='toolsAdb'/>
             <ComponentRef Id='toolsScrcpy'/>
+            <ComponentRef Id='AppStartMenuShortcut'/>
 
             <Feature
                 Id='Environment'
