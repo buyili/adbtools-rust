@@ -54,8 +54,10 @@ pwsh -File scripts\make-icon.ps1
 两种产物都由 [cargo-dist](https://axodotdev.github.io/cargo-dist/) 出，配置在 `dist-workspace.toml`：
 
 ```powershell
-dist build --artifacts=local   # 产物在 target\distrib\
+pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 ```
+
+产物名带版本（版本号取自 `Cargo.toml`）：`adbtools-rust-1.0.0-x86_64-pc-windows-msvc.zip` / `.msi`，各自带 `.sha256`，绿色版同时解到 `dist\adbtools-rust-1.0.0\` 直接能跑。想自己跑裸 dist 命令就是 `dist build --artifacts=local`，产物在 `target\distrib\`，但那边的名字不带版本。
 
 | 产物 | 结构 |
 | --- | --- |

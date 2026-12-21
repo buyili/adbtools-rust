@@ -26,19 +26,33 @@ GitHub Actions 的 `windows-2022` runner 自带 WiX v3，CI 不需要这一步�
 ## 出包
 
 ```powershell
-dist build --artifacts=local
+pwsh -File scripts\pack.ps1     # 带版本号，推荐
+dist build --artifacts=local    # 裸产物，名字不带版本
 ```
 
-产物落在 `target\distrib\`：
+`pack.ps1` 先跑 `dist build`，再把产物复制成带版本号的名字、重算 sha256，并把绿色版解到 `dist\adbtools-rust-<版本>\`：
 
-| 文件 | 说明 |
-| --- | --- |
-| `adbtools-rust-x86_64-pc-windows-msvc.zip` | 绿色版，`exe + tools\ + README.md` 同层，解压即用 |
-| `adbtools-rust-x86_64-pc-windows-msvc.msi` | 安装版，约 9.7 MB |
-| `*.sha256` | 每个产物的校验和（`sha256.sum` 是汇总） |
-| `source.tar.gz` | 源码包，默认会一起传 |
+```text
+dist\
+├── adbtools-rust-1.0.0-x86_64-pc-windows-msvc.zip         9.3 MB
+├── adbtools-rust-1.0.0-x86_64-pc-windows-msvc.zip.sha256
+├── adbtools-rust-1.0.0-x86_64-pc-windows-msvc.msi         9.3 MB
+├── adbtools-rust-1.0.0-x86_64-pc-windows-msvc.msi.sha256
+└── adbtools-rust-1.0.0\        解压即用的绿色版（exe + tools\ + README.md）
+```
+
+版本号取自 `Cargo.toml` 的 `[package] version`，不用手填。`-SkipBuild` 会跳过编译，只对 `target\distrib\` 里现成的产物改名。WiX v3 不在 PATH 时脚本会自动找 `~\.wix3`。
 
 `dist plan` 只打印「会出哪些产物」，不编译，改配置后先跑它。
+
+### 为什么 dist 自己的产物名不带版本
+
+cargo-dist 的命名固定是 `应用名-target`（`adbtools-rust-x86_64-pc-windows-msvc.msi`），**没有改成带版本的配置项**——它的设计前提是「一个 tag 一个 Release，版本由 URL 里的 tag 表达」。所以：
+
+- **GitHub Release 上的附件名保持 dist 默认**（不带版本）；
+- **本地分发 / 存档走 `scripts\pack.ps1`**，文件名带版本，压缩包里也带着 `README.md` 说明版本。
+
+真要连 Release 附件也带版本，只能改 dist 生成的 `release.yml`（需额外加 `allow-dirty = ["ci"]`，以后升级 dist 就不会再帮你更新 CI 了），或者另写一个 `release: published` 后处理 workflow 把附件重命名上传，两种都不建议，收益只是好看。
 
 ## 发版
 
