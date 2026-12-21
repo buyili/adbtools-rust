@@ -2225,8 +2225,18 @@ impl AdbTools {
                         {
                             self.execute_command();
                         }
-                        if ui.button("Clear").ghost().small().clicked() {
-                            self.tasks.clear();
+                        if ui
+                            .button("Clear")
+                            .ghost()
+                            .small()
+                            .tooltip("清空输入框")
+                            .disabled(self.cmd.is_empty())
+                            .clicked()
+                        {
+                            let len = self.cmd.len();
+                            ui.replace_text(&input, 0..len, "");
+                            self.cmd.clear();
+                            ui.focus(&input);
                         }
                     });
                 });
@@ -2234,15 +2244,27 @@ impl AdbTools {
 
             ui.row().w_fill().justify_between().items_center().children(|ui| {
                 ui.text(format!("Output（{}）", self.tasks.len())).font_semibold();
-                if self
-                    .tasks
-                    .iter()
-                    .any(|task| task.status == TaskStatus::Running)
-                {
-                    ui.text("运行中…")
-                        .text_sm()
-                        .text_color(theme.muted_foreground);
-                }
+                ui.row().gap(8).items_center().children(|ui| {
+                    if self
+                        .tasks
+                        .iter()
+                        .any(|task| task.status == TaskStatus::Running)
+                    {
+                        ui.text("运行中…")
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                    if ui
+                        .button("Clear")
+                        .ghost()
+                        .small()
+                        .tooltip("清空输出列表")
+                        .disabled(self.tasks.is_empty())
+                        .clicked()
+                    {
+                        self.tasks.clear();
+                    }
+                });
             });
             ui.container(
                 Style::column()
