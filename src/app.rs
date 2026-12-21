@@ -22,6 +22,22 @@ use crate::store;
 use crate::tray;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const IS_DEBUG: bool = cfg!(debug_assertions);
+/// Debug / Release 的展示名，顶栏徽标和 About 都用它。
+pub const BUILD_TAG: &str = if IS_DEBUG { "Debug" } else { "Release" };
+
+/// 窗口标题。Debug 版带后缀，两个版本同时开时任务栏上是两个图标、不会合并。
+///
+/// 标题只在这里定义：`main.rs` 的 `find_window`（标题栏深色同步）和 `bring_to_front`
+/// （从右键菜单再打开文件时把窗口拉到前台）都是按标题精确 `FindWindowW`，改标题必须
+/// 跟这里一起走，否则那两处会静默失效。
+pub fn window_title() -> String {
+    if IS_DEBUG {
+        "ADB Tools — Debug".to_string()
+    } else {
+        "ADB Tools".to_string()
+    }
+}
 
 /// 后台线程回传的消息。
 enum Msg {
@@ -1494,6 +1510,22 @@ impl AdbTools {
                 ui.text(format!("v{VERSION}"))
                     .text_sm()
                     .text_color(theme.muted_foreground);
+                if IS_DEBUG {
+                    // 两个版本同时开着时一眼看出是哪一个；Release 不加标记，界面保持原样。
+                    ui.container(
+                        Style::row()
+                            .px(6)
+                            .py(1)
+                            .rounded(theme.radius_sm)
+                            .border(1.0, theme.warning),
+                    )
+                    .children(|ui| {
+                        ui.text(BUILD_TAG)
+                            .text_sm()
+                            .font_bold()
+                            .text_color(theme.warning);
+                    });
+                }
                 let online = self.connected.iter().filter(|device| device.connected).count();
                 ui.text(format!("{online} 台在线"))
                     .text_sm()
@@ -3106,7 +3138,14 @@ impl AdbTools {
 
         ui.dialog("about").title("ADB Tools").children(|ui| {
             let theme = ui.theme();
-            ui.text(format!("版本 v{VERSION}")).font_medium();
+            ui.text(format!("版本 v{VERSION} · {BUILD_TAG} 构建")).font_medium();
+            // 排查「右键菜单打开的文件到底进了哪个进程」时，端口和 exe 路径比版本号有用。
+            let exe = std::env::current_exe()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "未知".to_string());
+            ui.text(format!("单实例端口 {} · {exe}", crate::instance::port()))
+                .text_sm()
+                .text_color(theme.muted_foreground);
             ui.text("Rust + CPUI 重写，功能对齐 Flutter 版 adbtools：")
                 .text_sm()
                 .text_color(theme.muted_foreground);

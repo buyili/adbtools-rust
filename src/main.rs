@@ -43,9 +43,10 @@ mod titlebar {
         fn SetForegroundWindow(hwnd: isize) -> i32;
     }
 
-    /// 找本进程的 "ADB Tools" 窗口，等它建好再设置。
+    /// 找本进程的窗口（标题见 `app::window_title`），等它建好再设置。
     fn find_window() -> Option<isize> {
-        let title: Vec<u16> = "ADB Tools\0".encode_utf16().collect();
+        let mut title = crate::app::window_title().encode_utf16().collect::<Vec<u16>>();
+        title.push(0);
         let mut waited = 0;
         while waited < 5000 {
             let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
@@ -101,7 +102,8 @@ mod titlebar {
     /// 把窗口从最小化/后台拉回前台。从右键菜单又打开一个文件时用。
     pub fn bring_to_front() {
         std::thread::spawn(|| {
-            let title: Vec<u16> = "ADB Tools\0".encode_utf16().collect();
+            let mut title = crate::app::window_title().encode_utf16().collect::<Vec<u16>>();
+            title.push(0);
             let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
             if hwnd != 0 {
                 // SW_RESTORE = 9
@@ -141,7 +143,8 @@ fn main() -> Result<(), cpui::Error> {
         model::ThemeMode::Dark => Appearance::Dark,
     };
 
-    let mut options = Options::new("ADB Tools")
+    let window_title = app::window_title();
+    let mut options = Options::new(window_title.as_str())
         .size(1080, 680)
         .min_size(900, 600)
         .centered()

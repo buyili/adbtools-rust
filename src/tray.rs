@@ -283,7 +283,8 @@ mod imp {
             h_icon: icon,
             ..NotifyIconData::default()
         };
-        let tip = wide("ADB Tools");
+        // 悬停提示带上 Debug 后缀，和窗口标题一致，两个版本同时挂着时能分清。
+        let tip = wide(&crate::app::window_title());
         let len = tip.len().min(data.sz_tip.len());
         data.sz_tip[..len].copy_from_slice(&tip[..len]);
         unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
