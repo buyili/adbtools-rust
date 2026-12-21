@@ -49,20 +49,28 @@ pwsh -File scripts\make-icon.ps1
 
 脚本做的事：等比缩到 512 → 按**色度**（`max-min` 通道差）判图形，中性深灰底板整片转透明 → 裁掉透明边、留 4% 留白 → 单色填充 → 打包 ICO。用色度而不是亮度，是因为底板边缘抗锯齿后会偏亮，用亮度会把圆角底板一圈误留成实色。
 
-### 打包成绿色版
+### 打包（绿色版 / MSI）
 
-把 `adbtools-rust.exe` 和 `tools\` 放在同一层目录即可，`tools\` 里已经有 adb 和 scrcpy：
+两种产物都由 [cargo-dist](https://axodotdev.github.io/cargo-dist/) 出，配置在 `dist-workspace.toml`：
 
+```powershell
+dist build --artifacts=local   # 产物在 target\distrib\
 ```
-adbtools-rust\
+
+| 产物 | 结构 |
+| --- | --- |
+| `adbtools-rust-x86_64-pc-windows-msvc.zip` | 绿色版：`adbtools-rust.exe` + `tools\` + `README.md` 同层解压即用（约 20 MB） |
+| `adbtools-rust-x86_64-pc-windows-msvc.msi` | 安装版：装到 `%ProgramFiles%\adbtools-rust\bin\`，`tools\` 落在 exe 同级；带开始菜单、卸载、升级 |
+
+```text
+%ProgramFiles%\adbtools-rust\bin\
 ├── adbtools-rust.exe
-├── tools\
-│   ├── platform-tools\   # adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll
-│   └── scrcpy\           # scrcpy.exe + scrcpy-server + SDL2 等 dll
-└── README.md
+└── tools\
+    ├── platform-tools\   # adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll
+    └── scrcpy\           # scrcpy.exe + scrcpy-server + SDL2 等 dll
 ```
 
-`dist\adbtools-rust\` 就是按这个结构打好的（约 20 MB）。
+推 `v*` tag 会触发 `.github/workflows/release.yml`，自动出 zip + MSI 并上传 GitHub Release；仓库配好 `SSLDOTCOM_*` 四个 secret 后顺带做代码签名。细节见 [docs/packaging.md](docs/packaging.md)。
 
 ## 配置
 

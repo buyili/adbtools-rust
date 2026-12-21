@@ -1,0 +1,32 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist'
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.34.0"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app
+installers = ["msi"]
+# Target platforms to build apps for (Rust target-triple syntax)
+targets = ["x86_64-pc-windows-msvc"]
+# Where to host releases
+hosting = "github"
+
+# 绿色版 zip 里要带上 adb 与 scrcpy：程序按 exe 同级的 tools\ 找它们，
+# 放进 include 后 zip 解压出来就是「exe + tools\」的绿色版结构。
+include = ["tools/"]
+
+# wix/main.wxs 里手工补了 tools 的两个组件（dist 的 include 只进压缩包、不进 MSI），
+# 所以这里要让 dist 别再重新生成 msi 模板，否则那两段会被覆盖掉。
+allow-dirty = ["msi"]
+
+# Windows 代码签名：走 SSL.com eSigner 云签名，exe 和 MSI 都签。
+# 配好下面 4 个仓库 secret 后 CI 自动签；没配时 dist 只 WARN 一行跳过，发布照常继续：
+#   SSLDOTCOM_USERNAME       SSL.com 账号邮箱
+#   SSLDOTCOM_PASSWORD       账号密码
+#   SSLDOTCOM_CREDENTIAL_ID  eSigner 证书的 credential id（账号只有一张证书时可留空）
+#   SSLDOTCOM_TOTP_SECRET    eSigner 绑定 TOTP 时给出的种子
+# 想先拿沙箱环境试，值改成 "test"。
+ssldotcom-windows-sign = "prod"

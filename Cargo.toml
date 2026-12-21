@@ -3,6 +3,14 @@ name = "adbtools-rust"
 version = "1.0.0"
 edition = "2021"
 description = "ADB / Scrcpy GUI for Android developers, written in Rust with CPUI"
+authors = ["buyili"]
+repository = "https://github.com/buyili/adbtools-rust"
+
+[package.metadata.wix]
+upgrade-guid = "4F08F184-A0B1-4CBD-AD05-A5351D6D39F4"
+path-guid = "9A3DF170-9B52-4450-A2C1-B09C30F9C616"
+license = false
+eula = false
 
 [dependencies]
 cpui = "0.2.1"
@@ -22,3 +30,8 @@ opt-level = 2
 lto = true
 codegen-units = 1
 strip = true
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
