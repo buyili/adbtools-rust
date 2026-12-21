@@ -187,6 +187,8 @@ pub struct AdbTools {
     tray_started: bool,
     /// 这一轮要藏到托盘（关闭按钮被拦下来了）。
     hide_pending: bool,
+    /// 设备行点了「填入」：把地址塞回顶部两个输入框，等列表画完再动手。
+    fill_pending: Option<(String, String)>,
     /// 真的要退出（托盘的「退出」或顶栏 Exit）。
     quit_pending: bool,
     /// Windows 右键菜单的注册状态，`None` 表示还没查过。
@@ -254,6 +256,7 @@ impl AdbTools {
             tray_tx,
             tray_started: false,
             hide_pending: false,
+            fill_pending: None,
             quit_pending: false,
             shell_menu: None,
         }
@@ -1587,24 +1590,31 @@ impl AdbTools {
 
     fn left_pane(&mut self, ui: &mut Ui<'_>, width: f32) {
         let theme = ui.theme();
+        // 两个输入框的 response 要留到列表画完：设备行里的「填入」按钮靠它把文字塞进去。
+        let mut ip_input = None;
+        let mut port_input = None;
         ui.column().w(width).h_fill().gap(8).children(|ui| {
             // 连接栏
             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                if ui
+                let input = ui
                     .text_input(&mut self.ip)
                     .placeholder("192.168.1.10 或 ip:端口")
                     .w(220)
                     .mono()
                     .clearable()
-                    .submitted()
-                {
+                    .response();
+                if input.submitted() {
                     self.connect_from_input();
                 }
+                ip_input = Some(input);
                 ui.text(":").text_color(theme.muted_foreground);
-                ui.text_input(&mut self.port)
-                    .placeholder("5555")
-                    .w(64)
-                    .mono();
+                port_input = Some(
+                    ui.text_input(&mut self.port)
+                        .placeholder("5555")
+                        .w(64)
+                        .mono()
+                        .response(),
+                );
                 if ui.button("Connect").primary().icon(IconName::Link).clicked() {
                     self.connect_from_input();
                 }
@@ -1729,6 +1739,20 @@ impl AdbTools {
                         });
                     });
                 });
+
+            // 设备行点了「填入」：把 IP / 端口塞回上面两个框，光标落到 IP 末尾，
+            // 改完直接 Connect。必须在这一帧做——输入框刚画过，response 还有效。
+            // 只走 replace_text：输入框自己会把内容写回 self.ip / self.port，
+            // 先赋值再 replace 会把整段插进去两遍。
+            if let Some((ip, port)) = self.fill_pending.take() {
+                if let (Some(ip_resp), Some(port_resp)) = (ip_input, port_input) {
+                    let ip_len = self.ip.len();
+                    let port_len = self.port.len();
+                    ui.replace_text(&ip_resp, 0..ip_len, &ip);
+                    ui.replace_text(&port_resp, 0..port_len, &port);
+                    ui.focus(&ip_resp);
+                }
+            }
 
             self.selected_panel(ui);
         });
@@ -1875,6 +1899,22 @@ impl AdbTools {
                 }
                 if !online {
                     if is_history || is_mdns {
+                        // 历史 / mDNS 行只有地址，给一个把 IP 和端口填回顶部输入框的入口，
+                        // 想换端口或改地址接着就要用那两格。
+                        if let Some((host, port)) = split_host_port(&serial) {
+                            if ui
+                                .button("")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ArrowUpRight)
+                                .icon_only()
+                                .tooltip("填入顶部输入框")
+                                .clicked()
+                            {
+                                acted.set(true);
+                                self.fill_pending = Some((host, port));
+                            }
+                        }
                         if ui.button("Connect").outline().small().clicked() {
                             acted.set(true);
                             self.connect_host(&serial);
@@ -3323,6 +3363,22 @@ fn is_dangerous(cmd: &str) -> bool {
         || lower.split_whitespace().any(|word| word == "rm")
 }
 
+/// `ip:port` 拆成两段，给「填入顶部输入框」用。端口不是纯数字、或者没端口就不拆
+/// （USB 设备的 serial、`emulator-5554` 这种都落到这里，按钮也就不出现）。
+fn split_host_port(serial: &str) -> Option<(String, String)> {
+    let (host, port) = serial.rsplit_once(':')?;
+    if host.trim().is_empty() || port.is_empty() {
+        return None;
+    }
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match port.parse::<u32>() {
+        Ok(number) if (1..=65535).contains(&number) => Some((host.to_string(), port.to_string())),
+        _ => None,
+    }
+}
+
 /// 太长的命令在列表里截一下，尾巴用 `…`，完整内容靠 tooltip。
 fn elide(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -3416,6 +3472,22 @@ fn out_text(out: &Out) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_host_port_only_accepts_real_addresses() {
+        assert_eq!(
+            split_host_port("192.168.1.117:38007"),
+            Some(("192.168.1.117".to_string(), "38007".to_string()))
+        );
+        // 没有端口：USB 设备的 serial 不该出现「填入」按钮。
+        assert_eq!(split_host_port("4898d106"), None);
+        // 端口不是数字、或者为 0 / 超出范围，都不认。
+        assert_eq!(split_host_port("192.168.1.117:abc"), None);
+        assert_eq!(split_host_port("192.168.1.117:0"), None);
+        assert_eq!(split_host_port("192.168.1.117:70000"), None);
+        assert_eq!(split_host_port("192.168.1.117:"), None);
+        assert_eq!(split_host_port(":5555"), None);
+    }
 
     #[test]
     fn examples_match_the_json() {
