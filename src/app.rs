@@ -1416,15 +1416,18 @@ impl AdbTools {
         }
     }
 
-    /// 重跑一条历史命令。设备已经不在线就直接拒绝，免得 adb 报一串难懂的错。
+    /// 重跑一条历史命令。设备已经不在线就直接拒绝，免得 adb 报一串难懂的错；
+    /// 示例里 `version` / `devices` / `mdns` 这类不挑设备的命令没有 serial，跳过检查。
     fn rerun_task(&mut self, rerun: Rerun, display: String) {
-        let online = self
-            .connected
-            .iter()
-            .any(|device| device.connected && device.serial == rerun.serial);
-        if !online {
-            self.notice(format!("{} 已断开，先连上再重跑", rerun.serial), true);
-            return;
+        if !rerun.serial.is_empty() {
+            let online = self
+                .connected
+                .iter()
+                .any(|device| device.connected && device.serial == rerun.serial);
+            if !online {
+                self.notice(format!("{} 已断开，先连上再重跑", rerun.serial), true);
+                return;
+            }
         }
         self.run_action(rerun.action, display, rerun.serial, rerun.source, rerun.timeout);
     }
@@ -2545,22 +2548,40 @@ impl AdbTools {
     /// 点示例直接执行，规则照 Flutter 版：去掉开头的 `adb`；`shell` 后面的整段作为一个
     /// 参数（`adb shell "dumpsys ... | grep ..."` 才是手机端要跑的东西）；只有需要设备的
     /// 命令才补 `-s <serial>`。
+    ///
+    /// 和命令框执行一样带上 [`Rerun`]，否则输出区那条的「填入 / 重跑」会是灰的。
     fn run_example(&mut self, example: &Example) {
         if example.need_device && self.selected.is_none() {
             self.notice("先选一台设备", true);
             return;
         }
         let serial = if example.need_device {
-            self.selected.as_deref()
+            self.selected.clone().unwrap_or_default()
         } else {
-            None
+            String::new()
         };
-        let args = example_args(&example.args, serial);
+        let args = example_args(
+            &example.args,
+            if example.need_device {
+                Some(serial.as_str())
+            } else {
+                None
+            },
+        );
         if args.is_empty() {
             return;
         }
         let display = format!("adb {}", args.join(" "));
-        self.run_adb(display, args, Duration::from_secs(120));
+        let timeout = Duration::from_secs(120);
+        let rerun = Rerun {
+            serial,
+            action: CmdAction::Adb(args.clone()),
+            // 回填用整行 `adb …`：示例里的 `version` / `devices` 这样再执行一次还是原命令，
+            // 不会被输入框当成 `shell version` 补上 `-s`。
+            source: display.clone(),
+            timeout,
+        };
+        self.run_adb_with(display, args, timeout, Some(rerun));
     }
 
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
