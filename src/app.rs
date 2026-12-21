@@ -1991,24 +1991,60 @@ impl AdbTools {
             });
 
             let hovering = ui.files_hovering();
-            let empty = self.files.is_empty();
-            let (_, box_response) = ui
-                .container(
-                    Style::column()
-                        .w_fill()
-                        .h(Sizing::Grow(1.0))
-                        .p(8)
-                        .gap(2)
-                        .bg(if hovering { theme.muted } else { theme.background })
-                        .rounded(theme.radius_sm)
-                        .border(1.0, if hovering { theme.accent } else { theme.border }),
-                )
-                .children_with_response(|ui| {
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .h(Sizing::Grow(1.0))
+                    .p(8)
+                    .gap(2)
+                    .bg(if hovering { theme.muted } else { theme.background })
+                    .rounded(theme.radius_sm)
+                    .border(1.0, if hovering { theme.accent } else { theme.border }),
+            )
+            .children(|ui| {
                     let files = self.files.clone();
                     if files.is_empty() {
-                        ui.text("点击这里添加文件，或把 APK / 任意文件拖进这个框")
-                            .text_sm()
-                            .text_color(theme.muted_foreground);
+                        // 空列表只有中间这块可点：四周留白只接拖放，免得想拖文件进来时
+                        // 一点就弹出文件选择框。
+                        ui.container(
+                            Style::column()
+                                .w_fill()
+                                .h_fill()
+                                .justify_center()
+                                .items_center(),
+                        )
+                        .children(|ui| {
+                            let (_, hint) = ui
+                                .container(
+                                    Style::column()
+                                        .items_center()
+                                        .gap(4)
+                                        .px(18)
+                                        .py(12)
+                                        .rounded(theme.radius_sm)
+                                        .border(1.0, theme.border),
+                                )
+                                .children_with_response(|ui| {
+                                    ui.icon(IconName::FolderOpen)
+                                        .text_color(theme.muted_foreground);
+                                    ui.text("点击这里添加文件")
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground);
+                                    ui.text("或把 APK / 任意文件拖进这个框")
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground);
+                                });
+                            if hint.hovered() {
+                                ui.set_cursor(CursorIcon::Pointer);
+                            }
+                            if hint.clicked() {
+                                ui.show_file_dialog(
+                                    "push",
+                                    FileDialog::open_files().title("选择文件"),
+                                );
+                            }
+                        });
+                        return;
                     }
                     ui.scroll().fill().children(|ui| {
                         ui.column().w_fill().gap(1).children(|ui| {
@@ -2042,17 +2078,7 @@ impl AdbTools {
                             }
                         });
                     });
-                });
-
-            // 空列表时整块可点：直接打开文件选择框，不用去右上角找按钮。
-            if empty {
-                if box_response.hovered() {
-                    ui.set_cursor(CursorIcon::Pointer);
-                }
-                if box_response.clicked() {
-                    ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
-                }
-            }
+            });
 
             let dropped: Vec<PathBuf> = ui.dropped_files().to_vec();
             if !dropped.is_empty() {
