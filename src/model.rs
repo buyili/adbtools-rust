@@ -1,6 +1,6 @@
 //! 数据模型：设备、命令任务、界面配置。
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// `adb devices` 里设备的状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -154,6 +154,34 @@ pub struct CmdTask {
     pub cmd: String,
     pub output: String,
     pub status: TaskStatus,
+    /// 只有从命令框执行出来的任务才带这个：有它才允许「填入输入框」和「重跑」。
+    /// 刷新设备、改名、配对这类内部任务没有，界面上两个按钮置灰。
+    pub rerun: Option<Rerun>,
+}
+
+/// 命令框里一条命令解析后的动作。
+#[derive(Debug, Clone)]
+pub enum CmdAction {
+    Adb(Vec<String>),
+    Scrcpy(Vec<String>),
+    Install(String),
+    Push(String),
+    Shizuku,
+    Brevent,
+    Tcpip,
+}
+
+/// 让一条已执行的命令能原样再来一遍。
+///
+/// 存的是解析好的 [`CmdAction`] 而不是命令字符串：字符串再解析一遍会把 `scrcpy -s x` 解释成
+/// 又一层 `-s`，`push` 也会掉进普通 adb 分支。`source` 是用户当初敲的原文，回填用。
+#[derive(Debug, Clone)]
+pub struct Rerun {
+    pub serial: String,
+    pub action: CmdAction,
+    pub source: String,
+    /// 原本这条命令的超时：install / push 给 300 秒，其余 120 秒。
+    pub timeout: Duration,
 }
 
 /// scrcpy 的三项开关和码率。

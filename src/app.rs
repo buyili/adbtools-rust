@@ -83,19 +83,8 @@ struct QrView {
     expired: bool,
 }
 
-/// 命令框里的命令会被解析成这几种动作。
-enum Action {
-    Adb(Vec<String>),
-    Scrcpy(Vec<String>),
-    Install(String),
-    Push(String),
-    Shizuku,
-    Brevent,
-    Tcpip,
-}
-
 struct Resolved {
-    action: Action,
+    action: CmdAction,
     display: String,
 }
 
@@ -172,6 +161,13 @@ pub struct AdbTools {
     applied_theme: Option<ThemeMode>,
     toast: Option<(String, bool)>,
 
+    /// 「查看完整输出」弹窗的内容：(命令, 输出)。
+    ///
+    /// 和 `qr_view` 一样，关闭后还得留几帧给淡出动画，不能在关的那一刻清空。
+    output_dialog: Option<(String, String)>,
+    /// 高危命令重跑前的确认框：(命令, 重跑载荷)。
+    pending_rerun: Option<(String, Rerun)>,
+
     /// 别的实例（右键菜单又开一个文件）转过来的路径。
     incoming: Receiver<PathBuf>,
     /// Windows 右键菜单的注册状态，`None` 表示还没查过。
@@ -230,6 +226,8 @@ impl AdbTools {
             blur_since: None,
             applied_theme: None,
             toast: None,
+            output_dialog: None,
+            pending_rerun: None,
             incoming,
             shell_menu: None,
         }
@@ -368,6 +366,11 @@ impl AdbTools {
     }
 
     fn push_task(&mut self, cmd: String) -> u64 {
+        self.push_task_with(cmd, None)
+    }
+
+    /// 带「可重跑」载荷入列。内部的设备刷新、改名、配对走 [`push_task`]，不给载荷。
+    fn push_task_with(&mut self, cmd: String, rerun: Option<Rerun>) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         self.tasks.push(CmdTask {
@@ -375,6 +378,7 @@ impl AdbTools {
             cmd,
             output: String::new(),
             status: TaskStatus::Running,
+            rerun,
         });
         if self.tasks.len() > 200 {
             self.tasks.remove(0);
@@ -389,8 +393,18 @@ impl AdbTools {
         }
     }
 
-    fn run_adb(&mut self, display: String, args: Vec<String>, timeout: Duration) {
-        let id = self.push_task(display);
+    fn run_adb(&mut self, display: String, args: Vec<String>, timeout: Duration) -> u64 {
+        self.run_adb_with(display, args, timeout, None)
+    }
+
+    fn run_adb_with(
+        &mut self,
+        display: String,
+        args: Vec<String>,
+        timeout: Duration,
+        rerun: Option<Rerun>,
+    ) -> u64 {
+        let id = self.push_task_with(display, rerun);
         let adb = self.adb.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
@@ -405,6 +419,7 @@ impl AdbTools {
                 waker.wake();
             }
         });
+        id
     }
 
     fn pump(&mut self) {
@@ -841,7 +856,7 @@ impl AdbTools {
         });
     }
 
-    fn launch_scrcpy(&mut self, serial: &str, extra: Vec<String>) {
+    fn launch_scrcpy(&mut self, serial: &str, extra: Vec<String>, rerun: Option<Rerun>) {
         let Some(exe) = self.scrcpy_exe.clone() else {
             self.notice(
                 "没找到 scrcpy：把 scrcpy 放到 tools/scrcpy 目录，或写进配置 tool.scrcpy",
@@ -852,7 +867,7 @@ impl AdbTools {
         let mut args = scrcpy::args(serial, &self.cfg.scrcpy);
         args.extend(scrcpy::extra_args(&extra));
         let display = format!("scrcpy {}", args.join(" "));
-        let id = self.push_task(display);
+        let id = self.push_task_with(display, rerun);
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
             let mut child = match scrcpy::spawn(&exe, &args) {
@@ -888,7 +903,7 @@ impl AdbTools {
         });
     }
 
-    fn run_shizuku(&mut self, serial: &str) {
+    fn run_shizuku(&mut self, serial: &str) -> u64 {
         let id = self.push_task(format!("adb -s {serial} shell <启动 Shizuku>"));
         let adb = self.adb.clone();
         let serial = serial.to_string();
@@ -904,9 +919,10 @@ impl AdbTools {
                 waker.wake();
             }
         });
+        id
     }
 
-    fn run_brevent(&mut self, serial: &str) {
+    fn run_brevent(&mut self, serial: &str) -> u64 {
         let id = self.push_task(format!("adb -s {serial} shell <启动 Brevent>"));
         let adb = self.adb.clone();
         let serial = serial.to_string();
@@ -922,9 +938,10 @@ impl AdbTools {
                 waker.wake();
             }
         });
+        id
     }
 
-    fn run_tcpip(&mut self, serial: &str) {
+    fn run_tcpip(&mut self, serial: &str) -> u64 {
         let display = format!("adb -s {serial} tcpip 5555");
         self.run_adb(
             display,
@@ -935,7 +952,7 @@ impl AdbTools {
                 "5555".to_string(),
             ],
             Duration::from_secs(20),
-        );
+        )
     }
 
     /// 断掉一台网络设备；断开成功后 `Msg::Done` 会自动触发设备列表刷新。
@@ -1237,7 +1254,7 @@ impl AdbTools {
                 }
                 Resolved {
                     display: format!("adb {}", args.join(" ")),
-                    action: Action::Adb(args),
+                    action: CmdAction::Adb(args),
                 }
             }
             "shell" => {
@@ -1249,45 +1266,45 @@ impl AdbTools {
                 }
                 Resolved {
                     display: format!("adb {}", args.join(" ")),
-                    action: Action::Adb(args),
+                    action: CmdAction::Adb(args),
                 }
             }
             "scrcpy" => {
                 let extra = words(rest);
                 Resolved {
                     display: format!("scrcpy -s {serial} {}", extra.join(" ")).trim_end().to_string(),
-                    action: Action::Scrcpy(extra),
+                    action: CmdAction::Scrcpy(extra),
                 }
             }
             "install" => {
                 let path = rest.trim_matches('"').to_string();
                 Resolved {
                     display: format!("adb -s {serial} install -r {path}"),
-                    action: Action::Install(path),
+                    action: CmdAction::Install(path),
                 }
             }
             "push" => {
                 let path = rest.trim_matches('"').to_string();
                 Resolved {
                     display: format!("adb -s {serial} push --sync {path} /sdcard/ADBTools/"),
-                    action: Action::Push(path),
+                    action: CmdAction::Push(path),
                 }
             }
             "shizuku" => Resolved {
                 display: format!("启动 Shizuku（{serial}）"),
-                action: Action::Shizuku,
+                action: CmdAction::Shizuku,
             },
             "brevent" => Resolved {
                 display: format!("启动 Brevent（{serial}）"),
-                action: Action::Brevent,
+                action: CmdAction::Brevent,
             },
             "tcpip" => Resolved {
                 display: format!("adb -s {serial} tcpip 5555"),
-                action: Action::Tcpip,
+                action: CmdAction::Tcpip,
             },
             _ => Resolved {
                 display: format!("adb -s {serial} shell {raw}"),
-                action: Action::Adb(vec![
+                action: CmdAction::Adb(vec![
                     "-s".to_string(),
                     serial.clone(),
                     "shell".to_string(),
@@ -1308,16 +1325,44 @@ impl AdbTools {
             return;
         };
         let serial = self.selected.clone().unwrap_or_default();
-        match resolved.action {
-            Action::Adb(args) => self.run_adb(resolved.display, args, Duration::from_secs(120)),
-            Action::Scrcpy(extra) => self.launch_scrcpy(&serial, extra),
-            Action::Install(path) => {
+        let source = self.cmd.trim().to_string();
+        let timeout = match resolved.action {
+            CmdAction::Install(_) | CmdAction::Push(_) => Duration::from_secs(300),
+            _ => Duration::from_secs(120),
+        };
+        self.run_action(resolved.action, resolved.display, serial, source, timeout);
+    }
+
+    /// 按解析好的动作真正跑一遍。`Execute` 和「重跑」都走这里，保证两边行为一致。
+    ///
+    /// `rerun` 载荷在这里现做：里面带着动作、设备、用户原文和超时，下一次重跑就不用
+    /// 再从命令字符串猜一遍。
+    fn run_action(
+        &mut self,
+        action: CmdAction,
+        display: String,
+        serial: String,
+        source: String,
+        timeout: Duration,
+    ) {
+        let rerun = Rerun {
+            serial: serial.clone(),
+            action: action.clone(),
+            source,
+            timeout,
+        };
+        match action {
+            CmdAction::Adb(args) => {
+                self.run_adb_with(display, args, timeout, Some(rerun));
+            }
+            CmdAction::Scrcpy(extra) => self.launch_scrcpy(&serial, extra, Some(rerun)),
+            CmdAction::Install(path) => {
                 if !Path::new(&path).is_file() {
                     self.notice(format!("文件不存在：{path}"), true);
                     return;
                 }
-                self.run_adb(
-                    resolved.display,
+                self.run_adb_with(
+                    display,
                     vec![
                         "-s".to_string(),
                         serial,
@@ -1325,15 +1370,16 @@ impl AdbTools {
                         "-r".to_string(),
                         path,
                     ],
-                    Duration::from_secs(300),
+                    timeout,
+                    Some(rerun),
                 );
             }
-            Action::Push(path) => {
+            CmdAction::Push(path) => {
                 if !Path::new(&path).is_file() {
                     self.notice(format!("文件不存在：{path}"), true);
                     return;
                 }
-                let id = self.push_task(resolved.display);
+                let id = self.push_task_with(display, Some(rerun));
                 let adb = self.adb.clone();
                 let (tx, waker) = (self.tx.clone(), self.waker.clone());
                 thread::spawn(move || {
@@ -1348,10 +1394,39 @@ impl AdbTools {
                     }
                 });
             }
-            Action::Shizuku => self.run_shizuku(&serial),
-            Action::Brevent => self.run_brevent(&serial),
-            Action::Tcpip => self.run_tcpip(&serial),
+            CmdAction::Shizuku => {
+                let id = self.run_shizuku(&serial);
+                self.attach_rerun(id, rerun);
+            }
+            CmdAction::Brevent => {
+                let id = self.run_brevent(&serial);
+                self.attach_rerun(id, rerun);
+            }
+            CmdAction::Tcpip => {
+                let id = self.run_tcpip(&serial);
+                self.attach_rerun(id, rerun);
+            }
         }
+    }
+
+    /// 给已经入列的任务补上重跑载荷（Shizuku / Brevent / tcpip 是先生成任务再拼命令的）。
+    fn attach_rerun(&mut self, id: u64, rerun: Rerun) {
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+            task.rerun = Some(rerun);
+        }
+    }
+
+    /// 重跑一条历史命令。设备已经不在线就直接拒绝，免得 adb 报一串难懂的错。
+    fn rerun_task(&mut self, rerun: Rerun, display: String) {
+        let online = self
+            .connected
+            .iter()
+            .any(|device| device.connected && device.serial == rerun.serial);
+        if !online {
+            self.notice(format!("{} 已断开，先连上再重跑", rerun.serial), true);
+            return;
+        }
+        self.run_action(rerun.action, display, rerun.serial, rerun.source, rerun.timeout);
     }
 
     fn preview_text(&self) -> String {
@@ -1723,7 +1798,7 @@ impl AdbTools {
                         .clicked()
                 {
                     acted.set(true);
-                    self.launch_scrcpy(&serial, Vec::new());
+                    self.launch_scrcpy(&serial, Vec::new(), None);
                 }
                 if show_disconnect
                     && ui
@@ -2300,6 +2375,12 @@ impl AdbTools {
             TaskStatus::Ok => ("✓", theme.success),
             TaskStatus::Failed => ("✗", theme.danger),
         };
+        let locked = task.status == TaskStatus::Running;
+        let repeatable = task.rerun.is_some() && !locked;
+        let mut do_copy = false;
+        let mut do_view = false;
+        let mut do_fill = false;
+        let mut do_rerun = false;
         ui.column().w_fill().gap(2).children(|ui| {
             ui.row().w_fill().gap(6).items_start().children(|ui| {
                 ui.text(mark).text_color(color).font_bold();
@@ -2309,6 +2390,57 @@ impl AdbTools {
                     .text_color(theme.foreground)
                     .w_fill()
                     .selectable();
+                // 四个操作按钮贴着命令右边，和 Flutter 版一一对应。命令已经 w_fill，
+                // 按钮只占固定宽度，长命令还是照常折行。
+                ui.row().gap(2).items_center().children(|ui| {
+                    let why = if locked {
+                        "这条命令还在跑，等它结束"
+                    } else {
+                        "这条不是从命令框执行的"
+                    };
+                    do_copy = ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Copy)
+                        .icon_only()
+                        .tooltip("复制命令")
+                        .clicked();
+                    do_view = ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::FileText)
+                        .icon_only()
+                        .tooltip("查看完整输出")
+                        .clicked();
+                    do_fill = ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Upload)
+                        .icon_only()
+                        .disabled(!repeatable)
+                        .tooltip(if repeatable {
+                            "填入输入框，改完再执行"
+                        } else {
+                            why
+                        })
+                        .clicked();
+                    do_rerun = ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Repeat)
+                        .icon_only()
+                        .disabled(!repeatable)
+                        .tooltip(if repeatable {
+                            "重新执行这条命令"
+                        } else {
+                            why
+                        })
+                        .clicked();
+                });
             });
             if !task.output.trim().is_empty() {
                 ui.text(&task.output)
@@ -2319,6 +2451,30 @@ impl AdbTools {
                     .selectable();
             }
         });
+        if do_copy {
+            ui.copy_text(&task.cmd);
+            self.notice("已复制命令", false);
+        }
+        if do_view {
+            self.output_dialog = Some((task.cmd.clone(), task.output.clone()));
+            ui.open_dialog("output");
+        }
+        if do_fill || do_rerun {
+            if let Some(rerun) = task.rerun.clone() {
+                if do_fill {
+                    self.cmd = rerun.source.clone();
+                    self.focus_command = true;
+                }
+                if do_rerun {
+                    if is_dangerous(&task.cmd) {
+                        self.pending_rerun = Some((task.cmd.clone(), rerun));
+                        ui.open_dialog("rerun");
+                    } else {
+                        self.rerun_task(rerun, task.cmd.clone());
+                    }
+                }
+            }
+        }
     }
 
     fn examples_popup(&mut self, ui: &mut Ui<'_>) {
@@ -2531,6 +2687,84 @@ impl AdbTools {
                 let name = self.rename_buf.clone();
                 self.rename_device(&serial, &name);
             }
+        }
+
+        // 「查看完整输出」：内容在关闭后仍然留着，等淡出动画走完（同 `qr_view`）。
+        let output_view = self.output_dialog.clone();
+        ui.dialog("output").title("完整输出").children(|ui| {
+            let theme = ui.theme();
+            match &output_view {
+                Some((cmd, output)) => {
+                    ui.text(cmd.clone())
+                        .text_sm()
+                        .mono()
+                        .w_fill()
+                        .selectable();
+                    ui.separator();
+                    let body = if output.trim().is_empty() {
+                        "(no output)"
+                    } else {
+                        output.as_str()
+                    };
+                    ui.scroll().w(560).h(340).children(|ui| {
+                        ui.text(body)
+                            .text_sm()
+                            .mono()
+                            .text_color(theme.muted_foreground)
+                            .w_fill()
+                            .selectable();
+                    });
+                }
+                None => {
+                    ui.text("没有内容").text_sm().text_color(theme.muted_foreground);
+                }
+            }
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui.button("Close").outline().clicked() {
+                    ui.close_dialog("output");
+                }
+            });
+        });
+
+        // 高危命令重跑前确认。
+        let pending = self.pending_rerun.clone();
+        let mut run_now = false;
+        let mut cancel_now = false;
+        ui.dialog("rerun").title("重新执行这条命令？").children(|ui| {
+            let theme = ui.theme();
+            match &pending {
+                Some((cmd, _)) => {
+                    ui.text(cmd.clone())
+                        .text_sm()
+                        .mono()
+                        .w_fill()
+                        .selectable();
+                    ui.text("这条命令会改动设备上的东西（装包 / 推文件 / 卸载 / 清数据 / 删除）")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+                None => {
+                    ui.text("这条命令已经不在了").text_sm().text_color(theme.muted_foreground);
+                }
+            }
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("Cancel").outline().clicked() {
+                    cancel_now = true;
+                }
+                if ui.button("Run").primary().clicked() {
+                    run_now = true;
+                }
+            });
+        });
+        if cancel_now {
+            self.pending_rerun = None;
+            ui.close_dialog("rerun");
+        }
+        if run_now {
+            if let Some((display, rerun)) = self.pending_rerun.take() {
+                self.rerun_task(rerun, display);
+            }
+            ui.close_dialog("rerun");
         }
 
         let menu = shell_menu::current();
@@ -2892,6 +3126,16 @@ fn json_unescape(raw: &str) -> String {
         }
     }
     out
+}
+
+/// 重跑前要先确认的高危命令：装包、推文件、卸载、清数据、删文件。
+///
+/// `rm` 按参数边界算，别把路径里的 `rm`（比如 `/sdcard/rm-test`）当成删除。
+fn is_dangerous(cmd: &str) -> bool {
+    const WORDS: [&str; 4] = ["install", "push", "uninstall", "pm clear"];
+    let lower = cmd.to_lowercase();
+    WORDS.iter().any(|word| lower.contains(word))
+        || lower.split_whitespace().any(|word| word == "rm")
 }
 
 /// 太长的命令在列表里截一下，尾巴用 `…`，完整内容靠 tooltip。
