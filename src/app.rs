@@ -2301,13 +2301,13 @@ impl AdbTools {
             TaskStatus::Failed => ("✗", theme.danger),
         };
         ui.column().w_fill().gap(2).children(|ui| {
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
+            ui.row().w_fill().gap(6).items_start().children(|ui| {
                 ui.text(mark).text_color(color).font_bold();
                 ui.text(&task.cmd)
                     .text_sm()
                     .mono()
+                    .text_color(theme.foreground)
                     .w_fill()
-                    .truncate()
                     .selectable();
             });
             if !task.output.trim().is_empty() {
