@@ -127,6 +127,25 @@ git push origin main --tags
 tag 必须是 `v<version>`，且与 `Cargo.toml` 一致，否则 plan 阶段就会报错。CI 串起来是：
 `plan`（核算产物，ubuntu）→ `build-local-artifacts`（编译 + 出 zip/MSI，windows）→ `build-global-artifacts`（汇总校验和，ubuntu）→ `sign-artifacts`（签名，windows-2022）→ `host`（上传 Release）。
 
+### setup.exe 由独立工作流补进 Release
+
+`release.yml` 是 `dist generate` 生成的，手改会被覆盖，所以安装包不走它。另有一条 `.github/workflows/nsis-setup.yml`：
+
+- 触发：`release: published`（dist 的 `announce` 把 Release 发出来之后才轮到它，天然避开抢文件），也可 `workflow_dispatch` 手填 tag；
+- 步骤：`windows-latest` → `choco install nsis` → `gh release download` 取 `*-x86_64-pc-windows-msvc.zip` → 解压出 `adbtools-rust.exe` + `tools\` → `makensis` 按 `packaging\windows\installer.nsi` 编译 → 写 `.sha256` → `gh release upload --clobber`；
+- **不重新编译 Rust**：exe 和 tools 取自 Release 上的 zip，保证和这一版二进制完全一致；
+- 版本号从 tag 推：`v1.0.1` → `VERSION=1.0.1`、`VER4=1.0.1.0`（预发布后缀会被切掉，四段式缺位补 0）；
+- 需要 `permissions: contents: write`，用内置 `GITHUB_TOKEN`，不用额外 secret。
+
+本地 `pack.ps1` 走的是同一条路子：第 5 步优先取第 4 步刚从 zip 解出来的 `$green\adbtools-rust.exe` 和 `$green\tools`，`target\release` 只作为「没走 dist、直接 cargo build」时的兜底。这是必须的——dist 用 `lto = "thin"`、`[profile.release]` 用 `lto = true`，两个二进制大小都不一样，混用会让“绿色版/MSI 里的 exe”和“setup.exe 装上的 exe”对不上。改完之后同一个版本在本地和 CI 编出的 setup.exe 哈希完全相同。
+
+手动补一次：
+
+```powershell
+gh workflow run "NSIS Setup" -f tag=v1.0.1
+gh run watch
+```
+
 ## MSI 的目录结构，以及为什么 main.wxs 是「脏」的
 
 程序用 `resolve_tool()` 按 **exe 同级**的 `tools\` 找 adb 和 scrcpy，所以 MSI 必须把 tools 放到 `bin\tools\` 下，不能放安装根目录：

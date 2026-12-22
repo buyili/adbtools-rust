@@ -61,6 +61,8 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 
 本机还要装 NSIS 3 才能出 setup.exe（`winget install --id NSIS.NSIS -e`）；没装时脚本会警告并跳过，只出 zip / MSI，也可以 `-SkipInstaller` 明确跳过。
 
+发版时 CI 会自动补安装包：`.github/workflows/nsis-setup.yml` 在 Release 发布后取那条 zip 重新编一次 `setup.exe` 并上传（不重编 Rust，也不碰 `dist` 生成的 `release.yml`）。
+
 | 产物 | 结构 |
 | --- | --- |
 | `adbtools-rust-x86_64-pc-windows-msvc.zip` | 绿色版：`adbtools-rust.exe` + `tools\` + `README.md` 同层解压即用（约 20 MB） |

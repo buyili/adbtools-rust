@@ -1,0 +1,112 @@
+# 单独一条流水线：给已发布的 Release 补 NSIS 安装包 setup.exe。
+#
+# 为什么不在 release.yml 里加：那个文件由 `dist generate` 生成，手改会被覆盖。
+# 这里用 release: published 触发——dist 的 announce job 把 Release 发出来之后才轮到它，
+# 天然避开和 dist 抢文件的竞态。
+#
+# 不改任何构建配置：exe 和 tools 直接从 Release 上的 zip 取，不在 CI 里重新 cargo build。
+name: NSIS Setup
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要补安装包的 tag（如 v1.0.1）
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nsis-setup-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 从 tag 推出版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = $env:TAG
+          if (-not $tag) { throw "拿不到 tag：release 事件缺 tag_name，workflow_dispatch 要填 inputs.tag" }
+
+          # v1.0.1 / 1.0.1 / adbtools-rust/v1.0.1 都归一成 1.0.1
+          $ver = ($tag -replace '^.*/', '') -replace '^v', ''
+          if ($ver -notmatch '^\d+\.\d+\.\d+') { throw "tag 不是 SemVer：$tag" }
+
+          # VIProductVersion 只吃四段纯数字，预发布后缀要砍掉、缺的补 0
+          $parts = ($ver -split '-')[0].Split('.')
+          $ver4 = (@($parts) + @('0','0','0'))[0..3] -join '.'
+
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "version4=$ver4" >> $env:GITHUB_OUTPUT
+          Write-Host "版本 $ver，四段式 $ver4"
+
+      - name: 安装 NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --no-progress -y
+          $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (-not (Test-Path $makensis)) {
+            $makensis = (Get-ChildItem "$env:ProgramFiles(x86)\NSIS","$env:ProgramFiles\NSIS" -Filter makensis.exe -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1).FullName
+          }
+          if (-not $makensis) { throw "装完 NSIS 还是找不到 makensis.exe" }
+          "MAKENSIS=$makensis" >> $env:GITHUB_ENV
+          & $makensis /VERSION
+
+      - name: 取 Release 上的绿色版 zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dl, stage | Out-Null
+          gh release download $env:TAG --pattern "*-x86_64-pc-windows-msvc.zip" --dir dl --clobber
+          $zip = Get-ChildItem dl -Filter *.zip | Select-Object -First 1
+          if (-not $zip) { throw "Release 上没有 x86_64-pc-windows-msvc.zip" }
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath stage -Force
+
+          $exe = Join-Path stage 'adbtools-rust.exe'
+          $tools = Join-Path stage 'tools'
+          if (-not (Test-Path $exe))   { throw "zip 里没有 adbtools-rust.exe" }
+          if (-not (Test-Path $tools)) { throw "zip 里没有 tools\（检查 dist-workspace.toml 的 include）" }
+          "APPEXE=$exe" >> $env:GITHUB_ENV
+          "TOOLSDIR=$tools" >> $env:GITHUB_ENV
+
+      - name: 编译 setup.exe
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $ver4 = "${{ steps.ver.outputs.version4 }}"
+          $out = "dist\adbtools-rust-$ver-x64-setup.exe"
+          New-Item -ItemType Directory -Force dist | Out-Null
+
+          & $env:MAKENSIS /V2 /NOCD `
+            "/DVERSION=$ver" "/DVER4=$ver4" `
+            "/DAPPEXE=$env:APPEXE" "/DTOOLSDIR=$env:TOOLSDIR" `
+            "/DICON=$PWD\assets\app.ico" "/DOUTNAME=$PWD\$out" `
+            "packaging\windows\installer.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "makensis 失败（$LASTEXITCODE）" }
+          if (-not (Test-Path $out)) { throw "没生成 $out" }
+
+          # 与 dist 一致的校验文件格式：<hash> *<文件名>，不带换行
+          $name = Split-Path $out -Leaf
+          $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$out.sha256" -Value "$hash *$name" -NoNewline
+          Write-Host "$name  $([math]::Round((Get-Item $out).Length / 1MB, 2)) MB  $hash"
+          "SETUPNAME=$name" >> $env:GITHUB_ENV
+
+      - name: 传到 Release
+        shell: pwsh
+        run: |
+          gh release upload $env:TAG "dist\$env:SETUPNAME" "dist\$env:SETUPNAME.sha256" --clobber
+          Write-Host "已上传 $env:SETUPNAME 到 $env:TAG"

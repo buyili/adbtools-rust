@@ -118,11 +118,22 @@ try {
     if ($SkipInstaller) {
         Write-Host "跳过 setup.exe（-SkipInstaller）" -ForegroundColor DarkGray
     } else {
+        # 优先用 zip 里解出来的那份（第 4 步刚解压的 $green）：
+        # setup.exe 装上的 exe 必须和绿色版/MSI 是同一个二进制。
+        # dist 用的是 lto="thin"，target\release 是 lto=true，两者大小都不同，
+        # 所以 target\release 只作为「没走 dist、直接 cargo build」时的兜底。
+        $greenExe = Join-Path $green "adbtools-rust.exe"
+        $greenTools = Join-Path $green "tools"
         $appExe = @(
-            "target\release\adbtools-rust.exe",
-            (Join-Path "target\distrib" "adbtools-rust.exe"),
-            (Join-Path "target\$Target\release" "adbtools-rust.exe")
+            $greenExe,
+            (Join-Path "target\distrib" "adbtools-rust-$Target\adbtools-rust.exe"),
+            (Join-Path "target\$Target\release" "adbtools-rust.exe"),
+            "target\release\adbtools-rust.exe"
         ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+        # tools 跟着 exe 走：exe 取自 zip 时也用它带的 tools，
+        # 免得仓库里改过、但还没进这版 zip 的文件混进安装包。
+        $toolsDir = if ($appExe -eq $greenExe -and (Test-Path $greenTools)) { $greenTools } else { "tools" }
 
         if (-not $appExe) {
             Write-Warning "没找到已编译的 adbtools-rust.exe，跳过 setup.exe"
@@ -139,12 +150,14 @@ try {
                 $arch = if ($Target -like "aarch64*") { "arm64" } else { "x64" }
                 $setupName = "adbtools-rust-$version-$arch-setup.exe"
                 $setupPath = Join-Path (Resolve-Path $out).Path $setupName
+                Write-Host "  exe: $((Resolve-Path $appExe).Path)" -ForegroundColor DarkGray
+                Write-Host "  tools: $((Resolve-Path $toolsDir).Path)" -ForegroundColor DarkGray
 
                 & $makensis /V2 /NOCD `
                     "/DVERSION=$version" `
                     "/DVER4=$(Get-FourPartVersion $version)" `
                     "/DAPPEXE=$((Resolve-Path $appExe).Path)" `
-                    "/DTOOLSDIR=$((Resolve-Path 'tools').Path)" `
+                    "/DTOOLSDIR=$((Resolve-Path $toolsDir).Path)" `
                     "/DOUTNAME=$setupPath" `
                     "/DICON=$((Resolve-Path 'assets\app.ico').Path)" `
                     ((Resolve-Path 'packaging\windows\installer.nsi').Path)
