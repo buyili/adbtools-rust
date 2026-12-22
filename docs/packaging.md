@@ -131,7 +131,8 @@ tag 必须是 `v<version>`，且与 `Cargo.toml` 一致，否则 plan 阶段就�
 
 `release.yml` 是 `dist generate` 生成的，手改会被覆盖，所以安装包不走它。另有一条 `.github/workflows/nsis-setup.yml`：
 
-- 触发：`release: published`（dist 的 `announce` 把 Release 发出来之后才轮到它，天然避开抢文件），也可 `workflow_dispatch` 手填 tag；
+- 触发：`workflow_run`（挂在 `Release` 这个 workflow 跑完上，`conclusion == success` 且引用以 `v` 开头才跑），也可 `workflow_dispatch` 手填 tag；
+  - 为什么不用 `release: published`：dist 建 Release 用的是 `GITHUB_TOKEN`，GitHub 不允许 `GITHUB_TOKEN` 引发新的 workflow run（防递归），那条路不会触发（v1.0.2 实测）；
 - 步骤：`windows-latest` → `choco install nsis` → `gh release download` 取 `*-x86_64-pc-windows-msvc.zip` → 解压出 `adbtools-rust.exe` + `tools\` → `makensis` 按 `packaging\windows\installer.nsi` 编译 → 写 `.sha256` → `gh release upload --clobber`；
 - **不重新编译 Rust**：exe 和 tools 取自 Release 上的 zip，保证和这一版二进制完全一致；
 - 版本号从 tag 推：`v1.0.1` → `VERSION=1.0.1`、`VER4=1.0.1.0`（预发布后缀会被切掉，四段式缺位补 0）；

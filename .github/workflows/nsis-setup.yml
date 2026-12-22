@@ -1,19 +1,23 @@
 # 单独一条流水线：给已发布的 Release 补 NSIS 安装包 setup.exe。
 #
 # 为什么不在 release.yml 里加：那个文件由 `dist generate` 生成，手改会被覆盖。
-# 这里用 release: published 触发——dist 的 announce job 把 Release 发出来之后才轮到它，
-# 天然避开和 dist 抢文件的竞态。
+#
+# 为什么用 workflow_run 而不是 release: published：dist 的 Release 是用 GITHUB_TOKEN 建的，
+# 而 GitHub 不允许 GITHUB_TOKEN 引发新的 workflow run（防递归），所以 release: published
+# 那条路根本不会触发（v1.0.2 实测过）。workflow_run 挂在「Release 这个 workflow 跑完」上，
+# 那是官方推荐的绕法，dist 的 announce 已经把 Release 发出来了，不会抢文件。
 #
 # 不改任何构建配置：exe 和 tools 直接从 Release 上的 zip 取，不在 CI 里重新 cargo build。
 name: NSIS Setup
 
 on:
-  release:
-    types: [published]
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
-        description: 要补安装包的 tag（如 v1.0.1）
+        description: 要补安装包的 tag（如 v1.0.2）
         required: true
         type: string
 
@@ -21,15 +25,21 @@ permissions:
   contents: write
 
 concurrency:
-  group: nsis-setup-${{ github.event.release.tag_name || inputs.tag }}
+  group: nsis-setup-${{ github.event.workflow_run.head_branch || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   setup:
+    # 手动触发照跑；自动触发只在 Release 成功、且分支/引用看起来像 tag（v 开头）时才跑，
+    # 免得 PR 或普通 push 也拉一遍 makensis。
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: windows-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
 
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +49,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:TAG
-          if (-not $tag) { throw "拿不到 tag：release 事件缺 tag_name，workflow_dispatch 要填 inputs.tag" }
+          if (-not $tag) { throw "拿不到 tag：workflow_run 缺 head_branch，workflow_dispatch 要填 inputs.tag" }
 
           # v1.0.1 / 1.0.1 / adbtools-rust/v1.0.1 都归一成 1.0.1
           $ver = ($tag -replace '^.*/', '') -replace '^v', ''
