@@ -258,6 +258,10 @@ pub struct Config {
     pub scrcpy_path: String,
     /// 点窗口的关闭按钮时藏到托盘，而不是真退出。
     pub close_to_tray: bool,
+    /// 启动时去 GitHub 查一次新版本。
+    pub check_updates: bool,
+    /// 上次查询更新的时间（毫秒），用来把自动检查节流到每天一次。
+    pub update_check_ms: i64,
 }
 
 impl Default for Config {
@@ -270,6 +274,8 @@ impl Default for Config {
             adb_path: String::new(),
             scrcpy_path: String::new(),
             close_to_tray: true,
+            check_updates: true,
+            update_check_ms: 0,
         }
     }
 }

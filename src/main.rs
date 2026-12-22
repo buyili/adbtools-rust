@@ -12,6 +12,7 @@ mod scrcpy;
 mod shell_menu;
 mod store;
 mod tray;
+mod update;
 
 use std::path::PathBuf;
 

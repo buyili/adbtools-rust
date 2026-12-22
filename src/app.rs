@@ -20,6 +20,7 @@ use crate::scrcpy;
 use crate::shell_menu;
 use crate::store;
 use crate::tray;
+use crate::update;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const IS_DEBUG: bool = cfg!(debug_assertions);
@@ -73,6 +74,41 @@ enum Msg {
         status: Option<String>,
         done: Option<(bool, String)>,
     },
+    /// 查更新的结果：Ok 是 Release 信息，Err 是能直接显示的一句话。
+    UpdateChecked(Result<update::Release, String>),
+    /// 安装包的下载进度（已下载字节数）；`tag` 用来丢掉被取消/过期的那次下载的回包。
+    UpdateProgress { tag: u64, done: u64 },
+    /// 下载结束：成功给（文件路径, 版本号）。
+    UpdateDownloaded {
+        tag: u64,
+        result: Result<(PathBuf, String), String>,
+    },
+    /// 安装向导的启动结果。放在后台线程里做，是因为 UAC 弹窗期间 ShellExecute 会一直阻塞。
+    UpdateLaunched { version: String, result: Result<(), String> },
+}
+
+/// 自动检查更新的间隔：一天一次，启动太频繁也不会一直打 GitHub 的接口。
+const UPDATE_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// About 对话框里更新区的状态机。
+#[derive(Clone)]
+enum UpdateState {
+    /// 还没查过。
+    Idle,
+    Checking,
+    /// 已经是最新版本；带上远端版本号，方便显示「已是最新 v1.0.2」。
+    Latest { version: String },
+    /// 有新版本可用。
+    Available(Box<update::Release>),
+    /// 正在下安装包；带上 Release 是为了「取消」能原地退回 Available。
+    Downloading {
+        release: Box<update::Release>,
+        done: u64,
+        total: u64,
+    },
+    /// 安装包下载并校验完，等用户点安装。
+    Ready { path: PathBuf, version: String },
+    Failed(String),
 }
 
 /// 二维码能用的时间。手机那边的配对弹窗开太久就失效了，这里给一致的 2 分钟。
@@ -209,6 +245,17 @@ pub struct AdbTools {
     quit_pending: bool,
     /// Windows 右键菜单的注册状态，`None` 表示还没查过。
     shell_menu: Option<shell_menu::State>,
+
+    /// 在线更新的状态，About 里那块「更新」区按它画。
+    update: UpdateState,
+    /// 自动检查只在第一帧做一次。
+    update_started: bool,
+    /// 这次检查是用户点的：只有手动检查失败才值得弹 toast，自动检查失败静默。
+    update_manual: bool,
+    /// 下载会话的编号：取消或重新下载时递增，旧线程再送回什么都不会被采用。
+    dl_tag: u64,
+    /// 正在下载时给后台线程留的取消开关。
+    dl_cancel: Option<Arc<AtomicBool>>,
 }
 
 impl AdbTools {
@@ -275,6 +322,11 @@ impl AdbTools {
             fill_pending: None,
             quit_pending: false,
             shell_menu: None,
+            update: UpdateState::Idle,
+            update_started: false,
+            update_manual: false,
+            dl_tag: 0,
+            dl_cancel: None,
         }
     }
 
@@ -282,8 +334,109 @@ impl AdbTools {
         self.toast = Some((text.into(), error));
     }
 
+    /// 去 GitHub 查一次最新版本。`manual` 只决定失败时弹不弹 toast。
+    fn check_update(&mut self, manual: bool) {
+        if matches!(
+            self.update,
+            UpdateState::Checking | UpdateState::Downloading { .. }
+        ) {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        self.update_manual = manual;
+        // 不管成没成功都记下时间：断网时也别每次启动都再试一遍。
+        self.cfg.update_check_ms = now_ms();
+        store::save(&self.cfg);
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let result = update::check();
+            if tx.send(Msg::UpdateChecked(result)).is_ok() {
+                if let Some(waker) = &waker {
+                    waker.wake();
+                }
+            }
+        });
+    }
+
+    /// 后台下载安装包，过程中把已下载的字节数回传，画进度条。
+    fn start_update_download(&mut self, release: Box<update::Release>, asset: update::Asset) {
+        let version = release.version.clone();
+        let total = asset.size;
+        self.update = UpdateState::Downloading {
+            release,
+            done: 0,
+            total,
+        };
+        self.dl_tag += 1;
+        let tag = self.dl_tag;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.dl_cancel = Some(cancel.clone());
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let progress = |done: u64| {
+                let _ = tx.send(Msg::UpdateProgress { tag, done });
+                if let Some(waker) = &waker {
+                    waker.wake();
+                }
+            };
+            let result = update::download(&asset, &cancel, &progress).map(|path| (path, version));
+            let _ = tx.send(Msg::UpdateDownloaded { tag, result });
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+    }
+
+    /// 放弃这次下载。curl 会被掐掉，界面退回「有新版本」，可以再点一次。
+    fn cancel_update_download(&mut self) {
+        // 编号一变，后台线程后面送回来的进度和结果就都不认了。
+        self.dl_tag += 1;
+        if let Some(cancel) = self.dl_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let UpdateState::Downloading { release, .. } = &self.update {
+            let release = release.clone();
+            self.update = UpdateState::Available(release);
+            self.notice("已取消下载", false);
+        }
+    }
+
+    /// 拉起安装向导，然后自己退出：NSIS 要替换 exe，文件不能被占着。
+    ///
+    /// ShellExecute 会一直阻塞到 UAC 弹窗有了结果（用户点「是」或「否」），所以扔到
+    /// 后台线程，界面照常刷新；结果回来再决定退出还是报错。
+    fn install_update(&mut self, path: &Path, version: &str) {
+        let (path, version) = (path.to_path_buf(), version.to_string());
+        let shown = version.clone();
+        self.update = UpdateState::Ready {
+            path: path.clone(),
+            version,
+        };
+        self.notice(format!("正在启动 v{shown} 安装向导…"), false);
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let result = update::launch_installer(&path);
+            let _ = tx.send(Msg::UpdateLaunched {
+                version: shown,
+                result,
+            });
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+    }
+
     fn tick(&mut self, ui: &mut Ui<'_>) {
         self.waker = Some(ui.waker());
+        // 启动后第一帧顺手查一次更新，离上次查询不到一天就跳过。
+        if !self.update_started {
+            self.update_started = true;
+            let due =
+                self.cfg.check_updates && now_ms() - self.cfg.update_check_ms >= UPDATE_INTERVAL_MS;
+            if due {
+                self.check_update(false);
+            }
+        }
         // 配对成功后让结果在对话框里停一下，然后自动收起。
         if self
             .qr_close_at
@@ -542,6 +695,65 @@ impl AdbTools {
                     self.pkg_requests.remove(&serial);
                     self.packages.insert(serial, list);
                 }
+                Msg::UpdateChecked(result) => {
+                    let manual = std::mem::take(&mut self.update_manual);
+                    match result {
+                        Ok(release) if update::is_newer(&release.version, VERSION) => {
+                            let version = release.version.clone();
+                            self.update = UpdateState::Available(Box::new(release));
+                            self.notice(format!("发现新版本 v{version}，点顶栏或 About 更新"), false);
+                        }
+                        Ok(release) => {
+                            self.update = UpdateState::Latest {
+                                version: release.version,
+                            };
+                            if manual {
+                                self.notice("已经是最新版本", false);
+                            }
+                        }
+                        Err(err) => {
+                            self.update = UpdateState::Failed(err.clone());
+                            if manual {
+                                self.notice(format!("检查更新失败：{err}"), true);
+                            }
+                        }
+                    }
+                }
+                Msg::UpdateProgress { tag, done } => {
+                    if tag == self.dl_tag {
+                        if let UpdateState::Downloading { done: current, .. } = &mut self.update {
+                            *current = done;
+                        }
+                    }
+                }
+                Msg::UpdateDownloaded { tag, result } => {
+                    // 取消过的那一次不认：状态已经退回 Available 了。
+                    if tag != self.dl_tag {
+                        continue;
+                    }
+                    self.dl_cancel = None;
+                    match result {
+                        Ok((path, version)) => {
+                            self.notice(format!("v{version} 安装包已下载并校验通过"), false);
+                            self.update = UpdateState::Ready { path, version };
+                        }
+                        Err(err) => {
+                            self.notice(format!("下载安装包失败：{err}"), true);
+                            self.update = UpdateState::Failed(err);
+                        }
+                    }
+                }
+                Msg::UpdateLaunched { version, result } => match result {
+                    Ok(()) => {
+                        self.notice(
+                            format!("v{version} 安装向导已启动，本程序即将退出"),
+                            false,
+                        );
+                        self.quit_pending = true;
+                    }
+                    // UAC 被取消、安装包被删之类：留在界面上，让用户再点一次。
+                    Err(err) => self.notice(err, true),
+                },
                 Msg::Done { id, output, ok } => {
                     self.finish_task(id, output, ok);
                     if ok {
@@ -1532,6 +1744,23 @@ impl AdbTools {
                     .text_color(theme.muted_foreground);
             });
             ui.row().gap(6).items_center().children(|ui| {
+                // 有新版本（或安装包已下好还没装）时在顶栏露一个入口：平时不占位置。
+                let badge = match &self.update {
+                    UpdateState::Available(release) => Some((
+                        format!("↑ v{}", release.version),
+                        "发现新版本，点开 About 下载安装",
+                    )),
+                    UpdateState::Ready { version, .. } => Some((
+                        format!("↑ v{version}"),
+                        "安装包已就绪，点开 About 安装",
+                    )),
+                    _ => None,
+                };
+                if let Some((label, hint)) = badge {
+                    if ui.button(label).outline().small().tooltip(hint).clicked() {
+                        ui.open_dialog("about");
+                    }
+                }
                 self.env_badge(ui);
                 self.shell_menu_button(ui);
                 if ui.button("About").link().small().clicked() {
@@ -3136,6 +3365,18 @@ impl AdbTools {
             self.notice("已重新检测 adb / scrcpy", false);
         }
 
+        // 更新区：状态先克隆出来，闭包里就不借 self 了（同 qr_view / output_dialog）。
+        let update_state = self.update.clone();
+        let last_check = self.cfg.update_check_ms;
+        let mut auto_check = self.cfg.check_updates;
+        let mut auto_check_changed = false;
+        let mut do_check = false;
+        let mut do_download = false;
+        let mut do_cancel = false;
+        let mut do_install = false;
+        let mut do_page = false;
+        let mut do_reveal = false;
+
         ui.dialog("about").title("ADB Tools").children(|ui| {
             let theme = ui.theme();
             ui.text(format!("版本 v{VERSION} · {BUILD_TAG} 构建")).font_medium();
@@ -3146,25 +3387,249 @@ impl AdbTools {
             ui.text(format!("单实例端口 {} · {exe}", crate::instance::port()))
                 .text_sm()
                 .text_color(theme.muted_foreground);
+
+            ui.separator();
+            // 标题行：左边「更新」，右边是当前状态和那个状态下的操作。
+            ui.row().w_fill().items_center().justify_between().children(|ui| {
+                ui.text("更新").font_medium();
+                match &update_state {
+                    UpdateState::Idle => {
+                        if ui.button("检查更新").outline().small().clicked() {
+                            do_check = true;
+                        }
+                    }
+                    UpdateState::Checking => {
+                        ui.row().gap(6).items_center().children(|ui| {
+                            ui.spinner();
+                            ui.text("正在检查…")
+                                .text_sm()
+                                .text_color(theme.muted_foreground);
+                        });
+                    }
+                    UpdateState::Latest { version } => {
+                        ui.row().gap(8).items_center().children(|ui| {
+                            ui.text(format!("已是最新（v{version}）"))
+                                .text_sm()
+                                .text_color(theme.success);
+                            if ui.button("再查一次").link().small().clicked() {
+                                do_check = true;
+                            }
+                        });
+                    }
+                    UpdateState::Available(release) => {
+                        ui.text(format!("有新版本 v{}", release.version))
+                            .text_sm()
+                            .text_color(theme.accent);
+                    }
+                    UpdateState::Downloading { done, total, .. } => {
+                        let percent = if *total > 0 {
+                            (*done as f64 / *total as f64 * 100.0).round() as u32
+                        } else {
+                            0
+                        };
+                        ui.text(format!("下载中 {percent}%"))
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                    UpdateState::Ready { version, .. } => {
+                        ui.text(format!("v{version} 已就绪"))
+                            .text_sm()
+                            .text_color(theme.success);
+                    }
+                    UpdateState::Failed(_) => {
+                        if ui.button("重试").outline().small().clicked() {
+                            do_check = true;
+                        }
+                    }
+                }
+            });
+
+            // 状态细节：发现新版本才展开说明和按钮，其余状态只留一行字。
+            match &update_state {
+                UpdateState::Available(release) => {
+                    ui.text(format!(
+                        "当前 v{VERSION}，最新 v{}（{} 发布）",
+                        release.version, release.published
+                    ))
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                    if !release.notes.trim().is_empty() {
+                        // 高度压得比较小：对话框本身已经很长，再高就被窗口裁掉了。
+                        ui.scroll().w(520).h(96).children(|ui| {
+                            ui.text(release.notes.trim())
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .w_fill()
+                                .selectable();
+                        });
+                    }
+                    ui.row().w_fill().gap(8).justify_end().items_center().children(|ui| {
+                        if ui.button("Release 页面").outline().clicked() {
+                            do_page = true;
+                        }
+                        match &release.setup {
+                            Some(asset) => {
+                                if ui
+                                    .button(format!("下载并安装 v{}", release.version))
+                                    .primary()
+                                    .clicked()
+                                {
+                                    do_download = true;
+                                }
+                                if asset.size > 0 {
+                                    ui.text(update::human_size(asset.size))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground);
+                                }
+                            }
+                            None => {
+                                ui.text("这个版本没有 setup.exe")
+                                    .text_sm()
+                                    .text_color(theme.warning);
+                            }
+                        }
+                    });
+                }
+                UpdateState::Downloading { done, total, .. } => {
+                    let fraction = if *total > 0 {
+                        *done as f64 / *total as f64
+                    } else {
+                        0.0
+                    };
+                    ui.progress(fraction).w_fill();
+                    ui.row().w_fill().justify_between().items_center().children(|ui| {
+                        ui.text(format!(
+                            "{} / {}",
+                            update::human_size(*done),
+                            update::human_size(*total)
+                        ))
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                        if ui.button("取消").link().small().clicked() {
+                            do_cancel = true;
+                        }
+                    });
+                }
+                UpdateState::Ready { path, version } => {
+                    ui.text(format!("v{version} 安装包已下载并通过 SHA256 校验"))
+                        .text_sm()
+                        .text_color(theme.success);
+                    ui.text(short_path(&path.display().to_string()))
+                        .text_sm()
+                        .mono()
+                        .text_color(theme.muted_foreground)
+                        .w_fill();
+                    ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                        if ui.button("打开所在文件夹").outline().clicked() {
+                            do_reveal = true;
+                        }
+                        if ui.button("退出并安装").primary().clicked() {
+                            do_install = true;
+                        }
+                    });
+                    ui.text("安装向导起来后本程序会退出，否则安装包替换不了 exe")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+                UpdateState::Failed(err) => {
+                    ui.text(format!("上次检查失败：{err}"))
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .w_fill();
+                }
+                _ => {}
+            }
+
+            // 开关放在更新区里，旁边写清上次查的时间，免得用户以为程序在偷偷联网。
+            if ui
+                .checkbox(&mut auto_check, "启动时自动检查更新（每天最多一次）")
+                .changed()
+            {
+                auto_check_changed = true;
+            }
+            let last = if last_check > 0 {
+                format!("上次检查：{}", last_seen_text(last_check))
+            } else {
+                "还没检查过".to_string()
+            };
+            ui.text(format!("{last} · 查询走 GitHub API 的 latest Release"))
+                .text_sm()
+                .text_color(theme.muted_foreground);
+
+            ui.separator();
             ui.text("Rust + CPUI 重写，功能对齐 Flutter 版 adbtools：")
                 .text_sm()
                 .text_color(theme.muted_foreground);
-            for line in [
-                "· 设备列表：USB / 无线 / mDNS / 历史设备",
-                "· adb connect、无线调试配对、一键切 Wi-Fi",
-                "· scrcpy 投屏（码率、关屏、触控、常亮）",
-                "· APK 安装、文件推送到 /sdcard/ADBTools/",
-                "· 命令控制台、常用命令、输出记录",
-                "· Shizuku / Brevent 启动，设备重命名",
-            ] {
-                ui.text(line).text_sm();
-            }
+            // 一段多行文本，而不是六行各自成段：行距更紧，对话框不会顶到窗口外面。
+            ui.text(
+                [
+                    "· 设备列表：USB / 无线 / mDNS / 历史设备",
+                    "· adb connect、无线调试配对、一键切 Wi-Fi",
+                    "· scrcpy 投屏（码率、关屏、触控、常亮）",
+                    "· APK 安装、文件推送到 /sdcard/ADBTools/",
+                    "· 命令控制台、常用命令、输出记录",
+                    "· Shizuku / Brevent 启动，设备重命名",
+                ]
+                .join("\n"),
+            )
+            .text_sm();
             ui.row().w_fill().justify_end().children(|ui| {
                 if ui.button("Close").primary().clicked() {
                     ui.close_dialog("about");
                 }
             });
         });
+
+        if auto_check_changed {
+            self.cfg.check_updates = auto_check;
+            store::save(&self.cfg);
+        }
+        if do_check {
+            self.check_update(true);
+        }
+        if do_download {
+            // 只认 setup.exe：zip 是绿色版，拉起来当安装器用会打开压缩包，不是更新。
+            let pending = match &self.update {
+                UpdateState::Available(release) => release
+                    .setup
+                    .clone()
+                    .map(|asset| (release.clone(), asset)),
+                _ => None,
+            };
+            if let Some((release, asset)) = pending {
+                self.start_update_download(release, asset);
+            }
+        }
+        if do_cancel {
+            self.cancel_update_download();
+        }
+        if do_page {
+            let page = match &self.update {
+                UpdateState::Available(release) => Some(release.page.clone()),
+                _ => None,
+            };
+            if let Some(page) = page {
+                if let Err(err) = update::open_url(&page) {
+                    self.notice(err, true);
+                }
+            }
+        }
+        if do_reveal {
+            let path = match &self.update {
+                UpdateState::Ready { path, .. } => Some(path.clone()),
+                _ => None,
+            };
+            if let Some(path) = path {
+                if let Err(err) = update::reveal(&path) {
+                    self.notice(err, true);
+                }
+            }
+        }
+        if do_install {
+            if let UpdateState::Ready { path, version } = self.update.clone() {
+                self.install_update(&path, &version);
+            }
+        }
 
         if ui
             .alert_dialog("exit", "退出 ADB Tools？")

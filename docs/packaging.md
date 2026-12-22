@@ -116,6 +116,26 @@ PATH 是安装包最危险的一步，NSIS 的字符串上限是 1024 字符，`
 - 仍然删不掉时提示重启后清理，不留半残目录。
 - 用户目录下的 `settings.ini`、历史设备、Shell 右键菜单不删。
 
+## 程序内更新
+
+程序自己会查 Release 并把 setup.exe 拉下来装，实现全在 `src/update.rs`，跟打包链路只有一个约定：
+
+- **Release 上必须有 `adbtools-rust-<版本>-x64-setup.exe`**。程序只认这个 `*-setup.exe` 后缀（zip、`.sha256`、msi 都跳过），没有它就只显示「有新版本」+「Release 页面」，不给下载按钮。
+- **校验用资产自带的 `digest` 字段**（`sha256:...`），拿系统 `certutil -hashfile` 算本地哈希比对；接口没给 digest 的旧资产退化成只比文件大小。下载完不一致会删掉文件并报错，不会把坏包交给安装向导。
+
+流程与几个必须这么做的点：
+
+| 步骤 | 做法 | 为什么 |
+| --- | --- | --- |
+| 查版本 | `curl.exe` 取 `api.github.com/repos/buyili/adbtools-rust/releases/latest`，`--max-time 25`，按 HTTP 状态码分支（403 = 频率限制、0 = 网络不通） | 不引 HTTP 库，Windows 自带 curl；频率限制和断网要给人话，不能只说「失败」 |
+| 比版本 | 只比 `x.y.z` 三段数字，`1.0.3-beta.1` 与 `1.0.3` 视为同版 | 预发布不该催人升级 |
+| 下载 | `%TEMP%\adbtools-rust-update\<文件名>`，每 250ms 回报进度，`--retry 3` | 国内直连 GitHub 会 `Connection reset`，不重试大概率失败；同目录已有同大小且校验通过的文件直接复用 |
+| 取消 | 掐掉 curl 进程 + 删半截文件 + 递增下载编号让旧回包失效 | 编号不递增的话，取消后飞回来的进度会把界面又拉回「下载中」 |
+| 安装 | `ShellExecuteW(0, "runas", path, ...)`，返回值 >32 才算成功；成功才 `quit_pending` | setup.exe 带 `requireAdministrator`，`Command::spawn` 直接 740；`runas` 会弹 UAC，用户点「否」就留在界面上，不能退出 |
+| 退出时机 | 拉起向导后本进程退出 | NSIS 要覆盖 `bin\adbtools-rust.exe`，文件被占着换不掉 |
+
+UAC 弹窗期间 `ShellExecute` 是同步阻塞的（实测无人值守时约 2 分钟才返回），所以这一步扔在后台线程里，界面照常刷新；结果回来再决定退出还是弹错误。装完不会自动重启程序，和下面「升级与卸载」里的老限制一致。
+
 ## 发版
 
 版本号只改 `Cargo.toml` 的 `version`，然后打 tag：
@@ -189,7 +209,7 @@ certificate-profile-name = "你的证书配置文件名"
 - **升级时程序在跑**：安装包弹窗确认后强杀进程，装完不会自动重启程序（原来的 MSI 靠 Restart Manager 提示，现在没有这层）。
 - **没有修复安装 / MST 定制**：MSI 那套企业分发能力（`msiexec /f`、MST、GPO）随着 MSI 移除一起没有了，只剩静默安装 `/S /D=` 与 `/ADDPATH`。
 - **卸载不会删 adb server**：`adb.exe` 被 kill 之前 `bin\tools` 删不干净，卸载前先在程序里退出、或在托盘「退出」。
-- **没有自动更新**：升级靠重新装 setup.exe（覆盖同一目录）或 `winget`。想加的话是 `dist` 之外的事，得程序里自己查 Releases。
+- **自动更新只覆盖 setup.exe**：程序内更新下载的是 `*-setup.exe`（perMachine，装的时候还要一次 UAC），绿色版 zip 不能被自己覆盖，用绿色版的人只能手动换 exe；1.0.2 及更早的版本里没有更新器，升上来仍需手工装一次。完整说明见上面「程序内更新」。
 
 ## 校验
 

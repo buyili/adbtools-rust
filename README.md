@@ -19,6 +19,7 @@
 - **命令自动补全**：接的是原版那份 43 KB 数据集（202 条命令 + 20 条 adb 子命令 + 59 条权限），外加设备上已安装的包名，四类候选随输入实时出现：命令、`adb` 子命令、`pm grant/revoke` 的权限、`pm enable/disable` 的包名；↑↓ 选、Tab / Enter 填入（光标留在末尾）或直接鼠标点，Esc 收起。`adb shell …` / `adb exec-out …` 之后会自动回到普通 shell 的补全规则
 - **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、窗口与 exe 图标、输出记录可清空
 - **资源管理器右键菜单**：左下角「右键菜单」按钮管 Windows Shell 的「使用 ADBTools 打开」—— 注册在 `HKCU\Software\Classes\*\shell\ADBTools`（对任意文件生效，不需要管理员），`command` 里留 `%1`，点一下就把文件带进待安装列表。已注册但 exe 换了位置会提示「更新」；Debug / Release 用不同 key，两份能共存
+- **在线更新**：About 里查 GitHub 上的最新 Release（`api.github.com/repos/buyili/adbtools-rust/releases/latest`），比版本号发现新版就摊开说明，点「下载并安装」把 `*-setup.exe` 下到 `%TEMP%\adbtools-rust-update\`，用 Release 资产自带的 `digest` 做 SHA256 校验，校验通过才给「退出并安装」——走 `ShellExecute(..., "runas")` 弹 UAC 拉起 NSIS 向导，然后本进程退出，否则安装包换不掉 exe。下载中途能取消（curl 被掐掉、半截文件删掉），换页/关框不影响下载；发现新版本时顶栏「环境」左边多一个 `↑ v1.0.3` 小徽标。启动时自动查一次、一天最多一次（`update.autoCheck=0` 关掉），HTTP 走系统自带的 `curl.exe`，没引 HTTP 库
 - **单实例**：再从右键菜单打开第二个文件时，新进程把路径转给已在跑的窗口（`127.0.0.1:6765/6766`）后自己退出，老窗口被拉到前台、文件直接入列。端口和 Flutter 版的 6665/6666 是分开的，两个版本可以同时开，互不抢文件
 - **Debug / Release 区分**：Debug 构建顶栏版本号后面挂一个橙边「Debug」小徽标，窗口标题是 `ADB Tools — Debug`（Release 就是 `ADB Tools`，不带标记），托盘悬停提示和 About 也跟着带；About 里还写了单实例端口和当前 exe 路径，方便确认右键打开的文件进了哪个进程。两版同时开时任务栏上是两个图标，不会合并
 - **托盘**：点窗口的关闭按钮不退出，而是把窗口藏到托盘（图标在通知区的溢出栏里）。托盘图标左键单击唤回窗口并强制刷新一次设备 / mDNS，右键出「打开主窗口 / 退出」；真要退出走托盘菜单的「退出」或顶栏 `Exit`。开关在顶栏「环境」对话框里（`settings.ini` 的 `window.closeToTray=1`），关掉后关闭按钮恢复成直接退出。窗口藏在托盘时，从资源管理器右键再打开一个文件也会把它叫回来
@@ -78,6 +79,10 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 
 推 `v*` tag 会触发 `.github/workflows/release.yml`，自动出 zip 并上传 GitHub Release；仓库配好 `SSLDOTCOM_*` 四个 secret 后顺带做代码签名。细节见 [docs/packaging.md](docs/packaging.md)。
 
+### 自动更新的前提
+
+程序里的更新只认 Release 上的 **`adbtools-rust-<版本>-x64-setup.exe`**：没有这个附件时，About 只会给出「有新版本」和「Release 页面」，不会出现下载按钮（绿色版 zip 不能自我覆盖，不参与更新）。CI 的 `nsis-setup.yml` 会在 Release 发布后自动补一个，所以正常发版不用管；但**先发 Release 再补 setup.exe 的那几分钟里，点更新会拿不到安装包**。另外 1.0.2 及更早的版本里没有更新器，从那些版本升上来还得手工装一次。
+
 ## 配置
 
 `%APPDATA%\adbtools-rust\settings.ini`，首次运行自动生成，纯文本可直接改：
@@ -88,6 +93,8 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 | `scrcpy.bitrate` | 码率，单位 Mbps |
 | `scrcpy.turnScreenOff` / `showTouches` / `stayAwake` | 三个投屏开关 |
 | `tool.adb` / `tool.scrcpy` | 手动指定可执行文件路径 |
+| `update.autoCheck` | `1` / `0`，启动时是否自动检查更新（默认开，一天最多一次） |
+| `update.lastCheck` | 上次检查的毫秒时间戳，用来算「一天一次」的节流 |
 | `alias=<key>` | 设备别名 |
 | `device=<8 个 \t 分隔字段>` | 历史设备记录 |
 
@@ -116,6 +123,7 @@ src/
 ├── qr.rs        扫码配对：生成一次性服务名 / 密码、二维码矩阵转位图
 ├── shell_menu.rs  Windows 右键菜单：注册表读写、状态判断、安装/卸载
 ├── instance.rs  单实例：端口抢占、文件路径转交给已有窗口
+├── update.rs    在线更新：查 Release、解析 JSON、curl 下载、sha256 校验、拉起安装包
 └── store.rs     settings.ini 读写
 assets/command_examples.json   示例命令（编译期 include_str! 进二进制）
 assets/icon-source.png         图标母版
@@ -129,7 +137,7 @@ dist/                          打包好的绿色版
 ## 和 Flutter 版的差异
 
 - 原版的自动补全数据（`assets/ashell_autocomplete_data.json`）原样搬过来了，但补全逻辑按 cpui 的输入框重写：候选面板是自己画的（两行式：命令 + 英文说明），原版那套 Flutter 组件没有对应物
-- 原版 About 里拉 GitHub API 的 release history 需要联网，这里换成纯本地的功能列表
+- 原版 About 里拉 GitHub API 的 release history 需要联网，这里换成本地的功能列表 + 只查一次 `latest` 的在线更新：不列全部历史，够用又不拖慢开框
 - 原版「断开连接」藏在设备行的「+」（more）菜单里，这里提到行内做成按钮，和 Scrcpy 并排，少一次点击
 - 原版配对只有「输 IP + 6 位码」一种方式，这里加了 Android Studio 那套扫码配对：一次性 `studio-xxxx` 服务名 + 密码编进 `WIFI:T:ADB;S:…;P:…;;` 二维码，手机扫完会自己广播 `_adb-tls-pairing._tcp`，这边按名字从 `adb mdns services` 里找回来再 `adb pair`（TLS / SPAKE2 握手仍然交给 adb，不用自己实现协议）
 - 其它功能一一对应，配置从 `shared_preferences` 换成本地的 ini 文件
