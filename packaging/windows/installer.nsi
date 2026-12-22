@@ -283,9 +283,18 @@ Section "$(SEC_MAIN)" SEC_MAIN
   SetOutPath "$INSTDIR\bin"
   File "${APPEXE}"
 
-  ; tools\ 必须落在 bin\ 下（程序按 exe 同级找），子目录结构原样保留
-  SetOutPath "$INSTDIR\bin"
+  ; tools\ 必须落在 bin\tools\ 下（程序按 exe 同级找 tools\，见 src\app.rs 的 resolve_tool）。
+  ; 1.0.3 及以前的安装包 SetOutPath 写的是 bin\，把 platform-tools\ 和 scrcpy\ 直接铺在了
+  ; bin\ 底下，装完程序找不到 scrcpy.exe，顶栏显示「scrcpy 未找到」。
+  SetOutPath "$INSTDIR\bin\tools"
   File /r "${TOOLSDIR}\*.*"
+
+  ; 升级时顺手清掉旧版铺平在 bin\ 下的那两个目录，否则卸载（只删 bin\tools）会留下一堆残文件。
+  ; 先装新的再删旧的：删不掉（adb 进程占用）也无所谓，别让升级因为这个失败。
+  ClearErrors
+  RMDir /r "$INSTDIR\bin\platform-tools"
+  RMDir /r "$INSTDIR\bin\scrcpy"
+  ClearErrors
 
   ; 卸载程序与图标
   SetOutPath "$INSTDIR"

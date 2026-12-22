@@ -264,9 +264,9 @@ impl AdbTools {
         let (tx, rx) = channel();
         let (tray_tx, tray) = channel();
         let cfg = store::load();
-        let adb_exe = resolve_tool(&cfg.adb_path, "adb", "tools/platform-tools/adb.exe")
+        let adb_exe = resolve_tool(&cfg.adb_path, "adb", "platform-tools", "adb.exe")
             .unwrap_or_else(|| "adb".to_string());
-        let scrcpy_exe = resolve_tool(&cfg.scrcpy_path, "scrcpy", "tools/scrcpy/scrcpy.exe");
+        let scrcpy_exe = resolve_tool(&cfg.scrcpy_path, "scrcpy", "scrcpy", "scrcpy.exe");
 
         Self {
             adb: Adb::new(adb_exe),
@@ -3357,10 +3357,10 @@ impl AdbTools {
         });
         if env_redetect {
             self.adb = Adb::new(
-                resolve_tool(&self.cfg.adb_path, "adb", "tools/platform-tools/adb.exe")
+                resolve_tool(&self.cfg.adb_path, "adb", "platform-tools", "adb.exe")
                     .unwrap_or_else(|| "adb".to_string()),
             );
-            self.scrcpy_exe = resolve_tool(&self.cfg.scrcpy_path, "scrcpy", "tools/scrcpy/scrcpy.exe");
+            self.scrcpy_exe = resolve_tool(&self.cfg.scrcpy_path, "scrcpy", "scrcpy", "scrcpy.exe");
             self.shell_menu = Some(shell_menu::status());
             self.notice("已重新检测 adb / scrcpy", false);
         }
@@ -3925,15 +3925,23 @@ fn example_args(text: &str, serial: Option<&str>) -> Vec<String> {
 }
 
 /// 找可执行文件：显式路径 > 程序目录 > 工程目录 > PATH。
-fn resolve_tool(explicit: &str, name: &str, bundled: &str) -> Option<String> {
+///
+/// `subdir` / `exe` 是随包工具在 tools\ 下的相对位置，例如 ("scrcpy", "scrcpy.exe")。
+/// 每个根目录试两种布局，顺序按「新的优先」：
+///
+///   <root>\tools\scrcpy\scrcpy.exe   标准布局：绿色版 zip、修过 SetOutPath 的 setup.exe
+///   <root>\scrcpy\scrcpy.exe         1.0.3 及以前的 setup.exe 把 tools\ 铺平在了 bin\ 下
+///
+/// 老的第二种布局只是兼容，留给已经装坏的那批安装目录，重装之后走不到这里。
+fn resolve_tool(explicit: &str, name: &str, subdir: &str, exe: &str) -> Option<String> {
     let explicit = explicit.trim();
     if !explicit.is_empty() && Path::new(explicit).is_file() {
         return Some(explicit.to_string());
     }
 
     let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
             roots.push(dir.to_path_buf());
         }
     }
@@ -3942,7 +3950,10 @@ fn resolve_tool(explicit: &str, name: &str, bundled: &str) -> Option<String> {
         roots.push(cwd);
     }
     for root in roots {
-        for candidate in [root.join(bundled), root.join("tools").join(bundled)] {
+        for candidate in [
+            root.join("tools").join(subdir).join(exe),
+            root.join(subdir).join(exe),
+        ] {
             if candidate.is_file() {
                 return Some(candidate.display().to_string());
             }
