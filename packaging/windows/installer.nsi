@@ -1,7 +1,6 @@
-﻿; ADB Tools 的 NSIS 安装包
+﻿; ADB Tools 的 NSIS 安装包（唯一的安装版产物，MSI 方案已移除）
 ;
-; 与 MSI（wix\main.wxs）等价的那份安装版，但产物是单个 setup.exe。
-; 目录结构与 MSI 保持一致，因为程序按 **exe 同级** 找 tools\（见 src\app.rs 的 resolve_tool）：
+; 目录结构：程序按 **exe 同级** 找 tools\（见 src\app.rs 的 resolve_tool）：
 ;
 ;   %ProgramFiles%\adbtools-rust\bin\
 ;   ├── adbtools-rust.exe

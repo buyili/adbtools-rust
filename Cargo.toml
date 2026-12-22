@@ -6,12 +6,6 @@ description = "ADB / Scrcpy GUI for Android developers, written in Rust with CPU
 authors = ["buyili"]
 repository = "https://github.com/buyili/adbtools-rust"
 
-[package.metadata.wix]
-upgrade-guid = "4F08F184-A0B1-4CBD-AD05-A5351D6D39F4"
-path-guid = "9A3DF170-9B52-4450-A2C1-B09C30F9C616"
-license = false
-eula = false
-
 [dependencies]
 cpui = "0.2.1"
 # 只用来生成二维码矩阵，渲染到 cpui 位图由我们自己放大像素，不需要 image / svg 这些后端。

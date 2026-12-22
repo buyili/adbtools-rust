@@ -7,8 +7,9 @@ members = ["cargo:."]
 cargo-dist-version = "0.34.0"
 # CI backends to support
 ci = "github"
-# The installers to generate for each app
-installers = ["msi"]
+# 安装器列表：空 = 只出绿色版 zip，不出 MSI。
+# 安装版统一由 NSIS 的 setup.exe 承担（packaging/windows/installer.nsi，见 scripts/pack.ps1）。
+installers = []
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = ["x86_64-pc-windows-msvc"]
 # Where to host releases
@@ -18,11 +19,7 @@ hosting = "github"
 # 放进 include 后 zip 解压出来就是「exe + tools\」的绿色版结构。
 include = ["tools/"]
 
-# wix/main.wxs 里手工补了 tools 的两个组件（dist 的 include 只进压缩包、不进 MSI），
-# 所以这里要让 dist 别再重新生成 msi 模板，否则那两段会被覆盖掉。
-allow-dirty = ["msi"]
-
-# Windows 代码签名：走 SSL.com eSigner 云签名，exe 和 MSI 都签。
+# Windows 代码签名：走 SSL.com eSigner 云签名，签 zip 里的 exe。
 # 注意：**四个 secret 没配好之前不要打开这个开关**。CI 里 secret 是「存在但为空」，
 # dist 会认为签名已配置、直接调 eSigner，然后因为授权失败把整个构建判失败（实测过）。
 # 配好下面 4 个仓库 secret 后再把这一行加回来：

@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  出带版本号的发布包：dist 生成 zip / MSI，再复制成 adbtools-rust-<版本>-<target> 的名字，
+  出带版本号的发布包：dist 生成 zip，再复制成 adbtools-rust-<版本>-<target> 的名字，
   最后用 NSIS 打一个 setup.exe。
 
 .DESCRIPTION
@@ -9,13 +9,14 @@
   而且 dist 没有改名的配置项。这个脚本在 dist build 之后补一层：按 Cargo.toml 的版本
   复制出带版本号的文件、重算 sha256，并把绿色版 zip 解到 dist\adbtools-rust-<版本>\ 直接能跑。
 
-  安装版有两条并行的产物：
-    - MSI（dist + WiX v3，wix\main.wxs）：企业分发/静默部署用，保留作为退路；
-    - setup.exe（packaging\windows\installer.nsi，NSIS）：单文件安装包，个人用户用。
-  两者装出来的目录结构一致（bin\ + bin\tools\），但不要同时装：切换前先卸掉旧的。
+  产物只有两种：
+    - zip（dist 出）：绿色版，解压即用；
+    - setup.exe（packaging\windows\installer.nsi，NSIS）：单文件安装包。
+  MSI 方案已移除：dist 的 installers 是空的，不再需要 WiX（candle.exe / light.exe）
+  和 wix\main.wxs。
 
 .PARAMETER SkipInstaller
-  只出 zip / MSI，不调 makensis（没装 NSIS 或只想出绿色版时用）。
+  只出 zip，不调 makensis（没装 NSIS 或只想出绿色版时用）。
 
 .PARAMETER Nsis
   makensis.exe 的路径。不给时依次找 PATH、Program Files\NSIS、%USERPROFILE%\.nsis。
@@ -23,7 +24,7 @@
 .EXAMPLE
   pwsh -File scripts\pack.ps1
   pwsh -File scripts\pack.ps1 -SkipBuild          # 已经在 target\distrib 里放好了产物
-  pwsh -File scripts\pack.ps1 -SkipInstaller      # 不装 NSIS 也能出 zip / MSI
+  pwsh -File scripts\pack.ps1 -SkipInstaller      # 不装 NSIS 也能出绿色版
 #>
 param(
     [string]$Target = "x86_64-pc-windows-msvc",
@@ -76,17 +77,8 @@ try {
     }
     $version = $Matches[1]
 
-    # 2. 构建（WiX v3 不在 PATH 时用 ~\.wix3 兜底）
+    # 2. 构建（dist 只出绿色版 zip，不需要 WiX）
     if (-not $SkipBuild) {
-        if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
-            $wix = Join-Path $env:USERPROFILE ".wix3"
-            if (Test-Path (Join-Path $wix "candle.exe")) {
-                $env:PATH = "$wix;$env:PATH"
-                Write-Host "使用 $wix 里的 WiX v3" -ForegroundColor DarkGray
-            } else {
-                throw "没找到 candle.exe：装一个 WiX v3.14，或解压到 $wix"
-            }
-        }
         dist build --artifacts=local
         if ($LASTEXITCODE -ne 0) { throw "dist build 失败（$LASTEXITCODE）" }
     }
@@ -96,17 +88,16 @@ try {
     $out = "dist"
     New-Item -ItemType Directory -Force $out | Out-Null
     $made = @()
-    foreach ($ext in @("zip", "msi")) {
-        $from = Join-Path $src "adbtools-rust-$Target.$ext"
-        if (-not (Test-Path $from)) { continue }
-        $name = "adbtools-rust-$version-$Target.$ext"
+    $from = Join-Path $src "adbtools-rust-$Target.zip"
+    if (Test-Path $from) {
+        $name = "adbtools-rust-$version-$Target.zip"
         Copy-Item $from (Join-Path $out $name) -Force
         $hash = (Get-FileHash $from -Algorithm SHA256).Hash.ToLower()
         # 格式与 dist 一致：<hash> *<文件名>
         Set-Content -Path (Join-Path $out "$name.sha256") -Value "$hash *$name" -NoNewline
         $made += $name
     }
-    if (-not $made) { throw "target\distrib 里没有 $Target 的 zip / msi" }
+    if (-not $made) { throw "target\distrib 里没有 $Target 的 zip" }
 
     # 4. 绿色版解包成 dist\adbtools-rust-<版本>\，解压即用
     $green = Join-Path $out "adbtools-rust-$version"
@@ -119,7 +110,7 @@ try {
         Write-Host "跳过 setup.exe（-SkipInstaller）" -ForegroundColor DarkGray
     } else {
         # 优先用 zip 里解出来的那份（第 4 步刚解压的 $green）：
-        # setup.exe 装上的 exe 必须和绿色版/MSI 是同一个二进制。
+        # setup.exe 装上的 exe 必须和绿色版是同一个二进制。
         # dist 用的是 lto="thin"，target\release 是 lto=true，两者大小都不同，
         # 所以 target\release 只作为「没走 dist、直接 cargo build」时的兜底。
         $greenExe = Join-Path $green "adbtools-rust.exe"
