@@ -49,9 +49,9 @@ pwsh -File scripts\make-icon.ps1
 
 脚本做的事：等比缩到 512 → 按**色度**（`max-min` 通道差）判图形，中性深灰底板整片转透明 → 裁掉透明边、留 4% 留白 → 单色填充 → 打包 ICO。用色度而不是亮度，是因为底板边缘抗锯齿后会偏亮，用亮度会把圆角底板一圈误留成实色。
 
-### 打包（绿色版 / MSI）
+### 打包（绿色版 / MSI / setup.exe）
 
-两种产物都由 [cargo-dist](https://axodotdev.github.io/cargo-dist/) 出，配置在 `dist-workspace.toml`：
+绿色版和 MSI 由 [cargo-dist](https://axodotdev.github.io/cargo-dist/) 出，配置在 `dist-workspace.toml`；setup.exe 由 NSIS 出，脚本在 `packaging\windows\installer.nsi`：
 
 ```powershell
 pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
@@ -59,10 +59,13 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 
 产物名带版本（版本号取自 `Cargo.toml`）：`adbtools-rust-1.0.0-x86_64-pc-windows-msvc.zip` / `.msi`，各自带 `.sha256`，绿色版同时解到 `dist\adbtools-rust-1.0.0\` 直接能跑。想自己跑裸 dist 命令就是 `dist build --artifacts=local`，产物在 `target\distrib\`，但那边的名字不带版本。
 
+本机还要装 NSIS 3 才能出 setup.exe（`winget install --id NSIS.NSIS -e`）；没装时脚本会警告并跳过，只出 zip / MSI，也可以 `-SkipInstaller` 明确跳过。
+
 | 产物 | 结构 |
 | --- | --- |
 | `adbtools-rust-x86_64-pc-windows-msvc.zip` | 绿色版：`adbtools-rust.exe` + `tools\` + `README.md` 同层解压即用（约 20 MB） |
-| `adbtools-rust-x86_64-pc-windows-msvc.msi` | 安装版：装到 `%ProgramFiles%\adbtools-rust\bin\`，`tools\` 落在 exe 同级；带开始菜单、卸载、升级 |
+| `adbtools-rust-x86_64-pc-windows-msvc.msi` | 安装版（MSI）：装到 `%ProgramFiles%\adbtools-rust\bin\`，`tools\` 落在 exe 同级；带开始菜单、卸载、升级；企业分发/静默部署用 |
+| `adbtools-rust-1.0.0-x64-setup.exe` | 安装版（NSIS）：一个文件装完 exe + tools，装到同一个目录；开始菜单、卸载；「加入系统 PATH」默认不勾选；`/S /D=<目录>` 静默安装，加 `/ADDPATH` 才写 PATH |
 
 ```text
 %ProgramFiles%\adbtools-rust\bin\

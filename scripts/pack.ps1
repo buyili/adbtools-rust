@@ -1,23 +1,71 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  出带版本号的发布包：dist 生成 zip / MSI，再复制成 adbtools-rust-<版本>-<target> 的名字。
+  出带版本号的发布包：dist 生成 zip / MSI，再复制成 adbtools-rust-<版本>-<target> 的名字，
+  最后用 NSIS 打一个 setup.exe。
 
 .DESCRIPTION
   cargo-dist 的产物名固定是「应用名-target」，里面不含版本（版本在 Release 的 tag 上），
   而且 dist 没有改名的配置项。这个脚本在 dist build 之后补一层：按 Cargo.toml 的版本
   复制出带版本号的文件、重算 sha256，并把绿色版 zip 解到 dist\adbtools-rust-<版本>\ 直接能跑。
 
+  安装版有两条并行的产物：
+    - MSI（dist + WiX v3，wix\main.wxs）：企业分发/静默部署用，保留作为退路；
+    - setup.exe（packaging\windows\installer.nsi，NSIS）：单文件安装包，个人用户用。
+  两者装出来的目录结构一致（bin\ + bin\tools\），但不要同时装：切换前先卸掉旧的。
+
+.PARAMETER SkipInstaller
+  只出 zip / MSI，不调 makensis（没装 NSIS 或只想出绿色版时用）。
+
+.PARAMETER Nsis
+  makensis.exe 的路径。不给时依次找 PATH、Program Files\NSIS、%USERPROFILE%\.nsis。
+
 .EXAMPLE
   pwsh -File scripts\pack.ps1
-  pwsh -File scripts\pack.ps1 -SkipBuild   # 已经在 target\distrib 里放好了产物
+  pwsh -File scripts\pack.ps1 -SkipBuild          # 已经在 target\distrib 里放好了产物
+  pwsh -File scripts\pack.ps1 -SkipInstaller      # 不装 NSIS 也能出 zip / MSI
 #>
 param(
     [string]$Target = "x86_64-pc-windows-msvc",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipInstaller,
+    [string]$Nsis
 )
 
 $ErrorActionPreference = "Stop"
+
+# 把 1.0.1 补成 VIProductVersion 要的四段数字，预发布后缀按 0 处理
+function Get-FourPartVersion {
+    param([string]$Version)
+    $nums = @()
+    foreach ($p in @($Version -split '\.')) {
+        if ($p -match '^(\d+)') { $nums += $Matches[1] } else { $nums += '0' }
+        if ($nums.Count -eq 4) { break }
+    }
+    while ($nums.Count -lt 4) { $nums += '0' }
+    return ($nums -join '.')
+}
+
+# 依次找 makensis：显式传入 > PATH > 常见安装位置
+function Find-Makensis {
+    param([string]$Hint)
+    if ($Hint) {
+        if (-not (Test-Path $Hint)) { throw "-Nsis 指向的路径不存在：$Hint" }
+        return (Get-Item $Hint).FullName
+    }
+    $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+
+    $candidates = @()
+    if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe') }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'NSIS\makensis.exe') }
+    $candidates += (Join-Path $env:USERPROFILE '.nsis\makensis.exe')
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    return $null
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
@@ -66,7 +114,51 @@ try {
     $zip = Join-Path $out "adbtools-rust-$version-$Target.zip"
     if (Test-Path $zip) { Expand-Archive -Path $zip -DestinationPath $green -Force }
 
-    # 5. 汇总
+    # 5. NSIS 安装包（packaging\windows\installer.nsi）
+    if ($SkipInstaller) {
+        Write-Host "跳过 setup.exe（-SkipInstaller）" -ForegroundColor DarkGray
+    } else {
+        $appExe = @(
+            "target\release\adbtools-rust.exe",
+            (Join-Path "target\distrib" "adbtools-rust.exe"),
+            (Join-Path "target\$Target\release" "adbtools-rust.exe")
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+        if (-not $appExe) {
+            Write-Warning "没找到已编译的 adbtools-rust.exe，跳过 setup.exe"
+        } else {
+            $makensis = Find-Makensis -Hint $Nsis
+            if (-not $makensis) {
+                Write-Warning @"
+没找到 makensis.exe，跳过 setup.exe。装 NSIS 3 后可重跑：
+  winget install --id NSIS.NSIS -e
+  pwsh -File scripts\pack.ps1 -SkipBuild
+也可以用 -Nsis 指定 makensis.exe 的路径，或 -SkipInstaller 明确跳过。
+"@
+            } else {
+                $arch = if ($Target -like "aarch64*") { "arm64" } else { "x64" }
+                $setupName = "adbtools-rust-$version-$arch-setup.exe"
+                $setupPath = Join-Path (Resolve-Path $out).Path $setupName
+
+                & $makensis /V2 /NOCD `
+                    "/DVERSION=$version" `
+                    "/DVER4=$(Get-FourPartVersion $version)" `
+                    "/DAPPEXE=$((Resolve-Path $appExe).Path)" `
+                    "/DTOOLSDIR=$((Resolve-Path 'tools').Path)" `
+                    "/DOUTNAME=$setupPath" `
+                    "/DICON=$((Resolve-Path 'assets\app.ico').Path)" `
+                    ((Resolve-Path 'packaging\windows\installer.nsi').Path)
+                if ($LASTEXITCODE -ne 0) { throw "makensis 失败（$LASTEXITCODE）" }
+                if (-not (Test-Path $setupPath)) { throw "makensis 说成功了，但 $setupPath 不存在" }
+
+                $hash = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLower()
+                Set-Content -Path "$setupPath.sha256" -Value "$hash *$setupName" -NoNewline
+                $made += $setupName
+            }
+        }
+    }
+
+    # 6. 汇总
     Write-Host ""
     Write-Host "版本 $version 打包完成：" -ForegroundColor Green
     Get-ChildItem $out -File | Where-Object { $_.Name -like "*$version*" } | ForEach-Object {

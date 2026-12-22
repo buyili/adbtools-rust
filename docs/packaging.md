@@ -54,6 +54,65 @@ cargo-dist 的命名固定是 `应用名-target`（`adbtools-rust-x86_64-pc-wind
 
 真要连 Release 附件也带版本，只能改 dist 生成的 `release.yml`（需额外加 `allow-dirty = ["ci"]`，以后升级 dist 就不会再帮你更新 CI 了），或者另写一个 `release: published` 后处理 workflow 把附件重命名上传，两种都不建议，收益只是好看。
 
+## setup.exe（NSIS）
+
+单文件安装包，脚本只有一份：`packaging/windows/installer.nsi`。由 `scripts\pack.ps1` 调 `makensis` 编译，产物 `dist\adbtools-rust-<版本>-x64-setup.exe`，同样带 `.sha256`。
+
+```powershell
+pwsh -File scripts\pack.ps1                 # zip + MSI + setup.exe
+pwsh -File scripts\pack.ps1 -SkipInstaller  # 只出 zip / MSI
+pwsh -File scripts\pack.ps1 -SkipBuild      # 不改代码，只重打包
+```
+
+需要本机装 NSIS 3（`winget install --id NSIS.NSIS -e`）。脚本找不到 `makensis.exe` 时只警告并跳过安装包，不会让整次打包失败；也可以用 `-Nsis <路径>` 指定。
+
+它和 MSI 装出来的目录结构完全一致（`bin\` + `bin\tools\`），但**两套安装器不要同时用**：切换时先卸掉旧的，否则两边的 ARP 条目和文件所有权会打架。
+
+### 和 MSI 的差别
+
+| | MSI | setup.exe |
+| --- | --- | --- |
+| 工具链 | cargo-dist + WiX v3 | NSIS 3 + 手写 `.nsi` |
+| 升级 | `MajorUpgrade` 自动卸旧版 | 直接覆盖安装（同一目录） |
+| 程序在跑 | Restart Manager 提示 | 弹窗确认后 `taskkill`，静默安装直接杀 |
+| PATH | `<Environment>` 表，卸载自动回滚 | 手写注册表 + `WM_SETTINGCHANGE` 广播 |
+| 静默 | `msiexec /i x.msi /qn` | `setup.exe /S /D=<目录>` |
+| 企业分发 | 支持（MST、GPO、修复安装） | 不支持 |
+
+### 「加入系统 PATH」默认不勾选
+
+组件页的「加入系统 PATH」**默认未勾选**，装完不会动系统 PATH；要用命令行直接敲 `adbtools-rust` 的用户自己在组件页勾上。默认不勾选由 `.onInit` 里无条件 `UnselectSection ${SEC_PATH}` 实现（section ID 只有在 `Section` 声明之后才是常量，所以 `.onInit` 写在 section 后面；`MUI2` 自己占用了 `.onGUIInit`，不能用那个回调）。
+
+静默安装没有界面，因此**默认完全不碰 PATH**。要让静默安装也写 PATH，得显式给运行期开关 `/ADDPATH`（不是 `makensis` 的编译期 `/D`）：
+
+```powershell
+# 冒烟测试：装到临时目录，不碰 PATH
+dist\adbtools-rust-1.0.1-x64-setup.exe /S /D=C:\temp\adbtools-smoke
+C:\temp\adbtools-smoke\uninstall.exe /S
+
+# 需要命令行直接可用
+dist\adbtools-rust-1.0.1-x64-setup.exe /S /ADDPATH /D=C:\tools\adbtools
+```
+
+`/ADDPATH` 在 `.onInit` 里用 `${GetOptions}` 解析，给了就把组件页那一项也预先勾上（图形界面下同理），其余照常（文件、注册表、快捷方式）。`/D=` 仍然必须是最后一个参数、不带引号。
+
+### PATH 的处理与限制
+
+PATH 是安装包最危险的一步，NSIS 的字符串上限是 1024 字符，`ReadRegStr` 读到超长 PATH 会截断——写回去就是把用户的 PATH 写坏。所以：
+
+- 系统 PATH 超过 1000 字符时**直接不动**，装完弹窗提示手动添加；
+- 追加时先用 `shlwapi::StrStrIW` 查重（大小写不敏感），已在里面就不重复加；
+- 卸载时只处理「在结尾」「在开头」「整个 PATH 就这一条」三种情况，中间位置不动、提示手动删；
+- 安装成功会写 `HKLM\Software\adbtools-rust` 的 `PathAdded=1`，卸载据此判断要不要动 PATH。
+
+改完 PATH 会向所有窗口广播 `WM_SETTINGCHANGE`，已打开的资源管理器/终端能直接读到新值，不用注销。
+
+### 卸载
+
+- `tools\` 里最容易被占住的是 `adb.exe`（adb server 常驻）。卸载先直接删目录，**删不掉才** `taskkill adb.exe / scrcpy.exe` 再重试，避免误杀用户其它 SDK 里的 adb。
+- 仍然删不掉时提示重启后清理，不留半残目录。
+- 用户目录下的 `settings.ini`、历史设备、Shell 右键菜单不删（和 MSI 一致）。
+
 ## 发版
 
 版本号只改 `Cargo.toml` 的 `version`，然后打 tag：
