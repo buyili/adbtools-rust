@@ -97,6 +97,25 @@ dist\adbtools-rust-1.0.1-x64-setup.exe /S /ADDPATH /D=C:\tools\adbtools
 
 `/ADDPATH` 在 `.onInit` 里用 `${GetOptions}` 解析，给了就把组件页那一项也预先勾上（图形界面下同理），其余照常（文件、注册表、快捷方式）。`/D=` 仍然必须是最后一个参数、不带引号。
 
+### 升级时保留 adb / scrcpy（可选）
+
+随包的 adb / scrcpy 在升级时是整份覆盖 `bin\tools\` 的。手动换过更新版本的 adb（platform-tools）或 scrcpy 的人，可以在组件页勾一下把它留下来：
+
+- 组件页「保留现有的 adb / scrcpy」：勾上就完全不动 `bin\tools\`，只替换 `adbtools-rust.exe` 以及卸载信息、快捷方式这些。安装目录里没有 `platform-tools\adb.exe` 时（首次安装）这一项直接不显示——没东西可留。
+- 选择会写进 `HKLM\Software\adbtools-rust` 的 `KeepTools`（1/0），下次升级在 `.onInit` 里按它预勾；卸载时这个键跟别的安装信息一起删掉。
+- 静默安装用运行期开关控制：`/KEEPTOOLS` 强制保留、`/REPLACETOOLS` 强制替换；两个都不给就按注册表里记的选择，没有记录时默认替换（和 1.0.5 及以前的安装包行为一致）。
+- `SEC_MAIN` 里还有一次 `FileExists` 兜底：勾了保留但安装目录里没有 adb 时照样装，免得装出一个没 adb 的版本。
+
+```powershell
+# 覆盖安装并保留现成的 tools\（adb / scrcpy 不被换掉）
+dist\adbtools-rust-<版本>-x64-setup.exe /S /KEEPTOOLS
+
+# 明确要换成安装包自带的版本
+dist\adbtools-rust-<版本>-x64-setup.exe /S /REPLACETOOLS
+```
+
+代价要清楚：保留的是**旧** scrcpy 与 `scrcpy-server`，新版本如果依赖新的 server 协议（比如新 Android 版本的投屏），保留后可能用不了；这种情况把这一项取消勾选再装一次即可。
+
 ### PATH 的处理与限制
 
 PATH 是安装包最危险的一步，NSIS 的字符串上限是 1024 字符，`ReadRegStr` 读到超长 PATH 会截断——写回去就是把用户的 PATH 写坏。所以：
@@ -111,6 +130,7 @@ PATH 是安装包最危险的一步，NSIS 的字符串上限是 1024 字符，`
 ### 升级与卸载
 
 - 升级直接覆盖安装：`.onInit` 会从 `HKLM\Software\adbtools-rust\InstallDir` 沿用上次的安装目录（`/D=` 可以覆盖）。
+- `tools\` 默认整份换成安装包自带的版本；勾「保留现有的 adb / scrcpy」（或 `/KEEPTOOLS`）就跳过，见上面小节。
 - 程序在跑时弹窗确认，确认后 `taskkill /F /IM adbtools-rust.exe`；静默安装不问，直接杀。
 - 卸载优先删目录，`tools\` 删不掉才 `taskkill adb.exe / scrcpy.exe` 再重试——先杀会误伤用户其它 SDK 里的 adb。
 - 仍然删不掉时提示重启后清理，不留半残目录。

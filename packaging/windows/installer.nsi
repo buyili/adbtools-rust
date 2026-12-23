@@ -20,6 +20,9 @@
 ;   「加入系统 PATH」组件默认不勾选；静默安装要加 PATH 必须显式给 /ADDPATH：
 ;   setup.exe /S /ADDPATH /D=C:\path
 ;   不加就完全不碰系统 PATH，适合 CI 里的装-卸 smoke test。
+; 升级时是否替换 tools\（adb / scrcpy）：组件页「保留现有的 adb / scrcpy」勾上就不动它，
+;   选择记在 HKLM\Software\adbtools-rust 的 KeepTools，下次升级沿用；静默安装用
+;   /KEEPTOOLS 强制保留、/REPLACETOOLS 强制替换（都不给就按上次的选择）。
 ; 静默卸载：uninstall.exe /S。
 
 Unicode true
@@ -114,6 +117,10 @@ LangString SEC_MAIN          ${LANG_SIMPCHINESE} "ADB Tools 程序与随包工�
 LangString SEC_MAIN          ${LANG_ENGLISH}     "ADB Tools and bundled tools"
 LangString SEC_MAIN_DESC     ${LANG_SIMPCHINESE} "安装 adbtools-rust.exe，以及随包的 adb 与 scrcpy（tools\ 必须与 exe 同级）。"
 LangString SEC_MAIN_DESC     ${LANG_ENGLISH}     "Installs adbtools-rust.exe together with the bundled adb and scrcpy (tools\ must sit next to the exe)."
+LangString SEC_KEEPTOOLS     ${LANG_SIMPCHINESE} "保留现有的 adb / scrcpy"
+LangString SEC_KEEPTOOLS     ${LANG_ENGLISH}     "Keep existing adb / scrcpy"
+LangString SEC_KEEPTOOLS_DESC ${LANG_SIMPCHINESE} "只在覆盖安装（升级）时有效：勾上就不替换安装目录下 tools\ 里的文件，保留你手动换过的 adb（platform-tools）或 scrcpy。默认按上次的选择；没勾就是换成安装包自带的版本。注意新版本可能需要新的 scrcpy-server，一直保留旧文件可能让部分功能失效。"
+LangString SEC_KEEPTOOLS_DESC ${LANG_ENGLISH}    "Applies to upgrades only: when checked, files under tools\ are left as they are, so an adb (platform-tools) or scrcpy you replaced by hand survives the update. Follows your last choice; unchecked means the bundled versions are written. Note that a new release may need a newer scrcpy-server, so keeping old files can break some features."
 LangString SEC_PATH          ${LANG_SIMPCHINESE} "加入系统 PATH"
 LangString SEC_PATH          ${LANG_ENGLISH}     "Add to system PATH"
 LangString SEC_PATH_DESC     ${LANG_SIMPCHINESE} "把 ADB Tools 的 bin 目录加入系统 PATH，可在任意命令行里直接运行 adbtools-rust。默认不勾选；卸载时会移除该条目（若加过）。"
@@ -275,6 +282,13 @@ FunctionEnd
 ;--------------------------------------------------------------
 ; 安装
 ;--------------------------------------------------------------
+; 这个 section 必须声明在 SEC_MAIN 之前：SEC_MAIN 里要用 ${SectionIsSelected} ${SEC_KEEPTOOLS}
+; 判断要不要跳过 tools\，而 section ID 只有在 Section 声明之后才是常量。
+; 它自己只往详情里写一行字，真正的跳过逻辑在 SEC_MAIN 里。
+Section "$(SEC_KEEPTOOLS)" SEC_KEEPTOOLS
+  DetailPrint "保留现有的 tools\：不替换 adb / scrcpy"
+SectionEnd
+
 Section "$(SEC_MAIN)" SEC_MAIN
   SectionIn RO ; 必装，不给取消
 
@@ -286,8 +300,16 @@ Section "$(SEC_MAIN)" SEC_MAIN
   ; tools\ 必须落在 bin\tools\ 下（程序按 exe 同级找 tools\，见 src\app.rs 的 resolve_tool）。
   ; 1.0.3 及以前的安装包 SetOutPath 写的是 bin\，把 platform-tools\ 和 scrcpy\ 直接铺在了
   ; bin\ 底下，装完程序找不到 scrcpy.exe，顶栏显示「scrcpy 未找到」。
-  SetOutPath "$INSTDIR\bin\tools"
-  File /r "${TOOLSDIR}\*.*"
+  ;
+  ; 勾了「保留现有的 adb / scrcpy」就不动 tools\，让手动换过的 adb / scrcpy 活过升级；
+  ; 安装目录里没有 adb 时（首次安装、或上次卸载没删干净）仍然照装，别装完没 adb 用。
+  ${If} ${SectionIsSelected} ${SEC_KEEPTOOLS}
+  ${AndIf} ${FileExists} "$INSTDIR\bin\tools\platform-tools\adb.exe"
+    DetailPrint "保留现有的 tools\（adb / scrcpy 未替换）"
+  ${Else}
+    SetOutPath "$INSTDIR\bin\tools"
+    File /r "${TOOLSDIR}\*.*"
+  ${EndIf}
 
   ; 升级时顺手清掉旧版铺平在 bin\ 下的那两个目录，否则卸载（只删 bin\tools）会留下一堆残文件。
   ; 先装新的再删旧的：删不掉（adb 进程占用）也无所谓，别让升级因为这个失败。
@@ -322,6 +344,13 @@ Section "$(SEC_MAIN)" SEC_MAIN
   ; 控制面板里显示的占用大小（KB）
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" "$0"
+
+  ; 记下这次「保留 / 替换 tools\」的选择，下次升级在 .onInit 里按它预勾。
+  ${If} ${SectionIsSelected} ${SEC_KEEPTOOLS}
+    WriteRegDWORD HKLM "Software\${APPID}" "KeepTools" 1
+  ${Else}
+    WriteRegDWORD HKLM "Software\${APPID}" "KeepTools" 0
+  ${EndIf}
 SectionEnd
 
 Section "$(SEC_PATH)" SEC_PATH
@@ -333,6 +362,7 @@ Section "$(SEC_PATH)" SEC_PATH
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_KEEPTOOLS} "$(SEC_KEEPTOOLS_DESC)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MAIN} "$(SEC_MAIN_DESC)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_PATH} "$(SEC_PATH_DESC)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -363,6 +393,29 @@ Function .onInit
   ReadRegStr $0 HKLM "Software\${APPID}" "InstallDir"
   ${If} $0 != ""
     StrCpy $INSTDIR $0
+  ${EndIf}
+
+  ; 「保留现有的 adb / scrcpy」默认按上次的选择（HKLM\Software\adbtools-rust 的 KeepTools），
+  ; 首次安装时没有这个值，就是「替换」，跟以前的安装包行为一致。
+  !insertmacro UnselectSection ${SEC_KEEPTOOLS}
+  ReadRegDWORD $1 HKLM "Software\${APPID}" "KeepTools"
+  ${If} "$1" == "1"
+    !insertmacro SelectSection ${SEC_KEEPTOOLS}
+  ${EndIf}
+  ; 命令行可以强制（静默安装没有界面，只有这一条路）
+  ${GetOptions} $CMDLINE "/KEEPTOOLS" $2
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${SEC_KEEPTOOLS}
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/REPLACETOOLS" $2
+  ${IfNot} ${Errors}
+    !insertmacro UnselectSection ${SEC_KEEPTOOLS}
+  ${EndIf}
+
+  ; 安装目录里没有 adb 时这一项勾了也没用（装的时候会照装），干脆藏起来：
+  ; 组件页里 section 文字为空就不显示。SEC_MAIN 里还有一次 FileExists 兜底。
+  ${IfNot} ${FileExists} "$INSTDIR\bin\tools\platform-tools\adb.exe"
+    SectionSetText ${SEC_KEEPTOOLS} ""
   ${EndIf}
 FunctionEnd
 

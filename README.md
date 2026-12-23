@@ -67,7 +67,7 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 | 产物 | 结构 |
 | --- | --- |
 | `adbtools-rust-x86_64-pc-windows-msvc.zip` | 绿色版：`adbtools-rust.exe` + `tools\` + `README.md` 同层解压即用（约 20 MB） |
-| `adbtools-rust-1.0.0-x64-setup.exe` | 安装版（NSIS）：一个文件装完 exe + tools，装到 `%ProgramFiles%\adbtools-rust\bin\`；开始菜单、卸载；「加入系统 PATH」默认不勾选；`/S /D=<目录>` 静默安装，加 `/ADDPATH` 才写 PATH |
+| `adbtools-rust-1.0.0-x64-setup.exe` | 安装版（NSIS）：一个文件装完 exe + tools，装到 `%ProgramFiles%\adbtools-rust\bin\`；开始菜单、卸载；「加入系统 PATH」默认不勾选；`/S /D=<目录>` 静默安装，加 `/ADDPATH` 才写 PATH；升级时组件页可勾「保留现有的 adb / scrcpy」（静默 `/KEEPTOOLS`），手动换过的 adb 不被覆盖 |
 
 ```text
 %ProgramFiles%\adbtools-rust\bin\
