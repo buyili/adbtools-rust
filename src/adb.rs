@@ -2,7 +2,7 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use crate::model::{DevState, Device};
@@ -30,16 +30,28 @@ impl Out {
         text
     }
 
-    /// 既看退出码，也看输出里有没有明显的失败关键字。
+    /// 失败只认退出码，外加一类明确的 `error:` 前缀行。
+    ///
+    /// 关键字宽扫不住了：`dumpsys` / `logcat` 的正常输出里天然带
+    /// `java.lang.Exception`、`cannot ...` 这些字样，整段扫描会把成功命令判成失败。
     pub fn failed(&self) -> bool {
         if !self.ok {
             return true;
         }
-        let text = self.text().to_lowercase();
-        ["error:", "exception", "failure [", "failed to", "cannot "]
+        [&self.stdout, &self.stderr]
             .iter()
-            .any(|marker| text.contains(marker))
+            .any(|stream| stream.lines().any(has_error_prefix))
     }
+}
+
+/// 一行算不算明确的失败行：可带 `adb:` 前缀，但正文必须以 `error:` 开头。
+fn has_error_prefix(line: &str) -> bool {
+    let lowered = line.trim().to_ascii_lowercase();
+    let rest = lowered
+        .strip_prefix("adb:")
+        .unwrap_or(lowered.as_str())
+        .trim_start();
+    rest.starts_with("error:")
 }
 
 pub struct Adb {
@@ -98,6 +110,11 @@ impl Adb {
     }
 
     /// 带超时的运行：配对、mDNS 这类可能挂住的命令用。
+    ///
+    /// 关键：stdout/stderr 必须边跑边读。Windows 匿名管道缓冲只有 64 KB，
+    /// 子进程写满就阻塞在 write、永不退出，只靠 try_wait 轮询会把正常命令误判成超时
+    /// （`dumpsys activity top` 在宿主侧就有 80 KB）。所以 spawn 之后立刻把两条管道
+    /// 交给读线程，主线程只负责等退出和判超时。
     pub fn run_timeout(&self, args: &[&str], timeout: Duration) -> Out {
         let spawned = self
             .command()
@@ -116,39 +133,66 @@ impl Adb {
             Ok(child) => child,
         };
 
+        // 先接管两条管道，再进轮询循环：读线程一直读到底，子进程就不会被缓冲卡住。
+        let out_reader = child.stdout.take().map(|mut pipe| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let err_reader = child.stderr.take().map(|mut pipe| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+
         let start = Instant::now();
+        let mut status = None;
+        let mut timed_out = false;
+        let mut wait_err = None;
         loop {
             match child.try_wait() {
-                Ok(Some(_)) => break,
+                Ok(Some(state)) => {
+                    status = Some(state);
+                    break;
+                }
                 Ok(None) => {
                     if start.elapsed() >= timeout {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Out {
-                            stderr: "命令超时".to_string(),
-                            ..Default::default()
-                        };
+                        timed_out = true;
+                        break;
                     }
                     sleep(Duration::from_millis(60));
                 }
                 Err(err) => {
-                    return Out {
-                        stderr: format!("等待 adb 失败：{err}"),
-                        ..Default::default()
-                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    wait_err = Some(format!("等待 adb 失败：{err}"));
+                    break;
                 }
             }
         }
 
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        if let Some(mut pipe) = child.stdout.take() {
-            let _ = pipe.read_to_string(&mut stdout);
+        // 进程已经结束（或被 kill），管道读到 EOF，线程随即收工；超时也保留已抓到的输出。
+        let stdout = join_reader(out_reader);
+        let mut stderr = join_reader(err_reader);
+
+        let ok = status.map(|state| state.success()).unwrap_or(false);
+        if wait_err.is_some() || timed_out {
+            if !stderr.is_empty() {
+                stderr.push('\n');
+            }
+            stderr.push_str(wait_err.as_deref().unwrap_or("命令超时"));
+            return Out {
+                stdout,
+                stderr,
+                ok: false,
+            };
         }
-        if let Some(mut pipe) = child.stderr.take() {
-            let _ = pipe.read_to_string(&mut stderr);
-        }
-        let ok = child.wait().map(|status| status.success()).unwrap_or(false);
         Out { stdout, stderr, ok }
     }
 
@@ -456,6 +500,14 @@ fn is_dup_suffix(token: &str) -> bool {
     !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_digit())
 }
 
+/// 读线程的收尾：进程结束后管道到 EOF，`join` 只为了取回内容，不关心读错误。
+fn join_reader(handle: Option<thread::JoinHandle<Vec<u8>>>) -> String {
+    match handle.map(|handle| handle.join()) {
+        Some(Ok(buf)) => String::from_utf8_lossy(&buf).into_owned(),
+        _ => String::new(),
+    }
+}
+
 fn clean(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty()
@@ -540,6 +592,44 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
         _ => {}
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod failed_tests {
+    use super::Out;
+
+    fn out(stdout: &str, stderr: &str, ok: bool) -> Out {
+        Out {
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            ok,
+        }
+    }
+
+    /// 真机实测：`dumpsys activity top` 的尾巴带着 launcher 的异常栈，退出码却是 0，
+    /// 以前的宽扫会把它标成失败。
+    #[test]
+    fn dump_with_stack_trace_is_not_failure() {
+        let text = "TASK null id=2 userId=0\njava.lang.Exception\n\tat android.os.Handler\ncannot skip this line";
+        assert!(!out(text, "", true).failed());
+    }
+
+    #[test]
+    fn exit_code_decides() {
+        assert!(out("", "", false).failed());
+    }
+
+    #[test]
+    fn explicit_error_prefix_fails() {
+        assert!(out("", "adb: error: device '192.168.1.112:5555' not found", true).failed());
+        assert!(out("error: closed", "", true).failed());
+        assert!(out("  ERROR: something broke", "", true).failed());
+    }
+
+    #[test]
+    fn error_inside_text_is_ignored() {
+        assert!(!out("some error: but not at line start", "", true).failed());
+    }
 }
 
 #[cfg(test)]
