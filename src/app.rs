@@ -114,6 +114,18 @@ enum UpdateState {
 /// 二维码能用的时间。手机那边的配对弹窗开太久就失效了，这里给一致的 2 分钟。
 const QR_TTL: Duration = Duration::from_secs(120);
 
+/// 主界面外层内边距（左右各一份）。
+const PANE_PAD: f32 = 10.0;
+/// 左右两栏之间的间距。
+const PANE_GAP: f32 = 12.0;
+/// 两栏权重：左 6 : 右 4。只留右栏这一个自由度，左栏吃剩余，
+/// 这样两栏之和恒等于可用宽，窗口拉到任意尺寸都不会溢出。
+const RIGHT_WEIGHT: f32 = 0.4;
+/// 左栏窄限：窗口缩到最小时右栏让位，别把设备列表压没。
+const LEFT_MIN: f32 = 320.0;
+/// 右栏窄限：Bit rate 那行（60 + 120）加上内边距的硬需求。
+const RIGHT_MIN: f32 = 340.0;
+
 /// 一次二维码配对会话：只有后台线程的识别信息，界面上的东西在 [`QrView`]。
 struct QrSession {
     tag: u64,
@@ -2610,14 +2622,14 @@ impl AdbTools {
                             .text_sm()
                             .text_color(theme.muted_foreground);
                     }
-                    // 列表是倒序的（最新一条在最上面），所以「顶部」是最新，「底部」是最早。
+                    // 列表按时间正序（最早一条在最上面），所以「顶部」是最早，「底部」是最新。
                     if ui
                         .button("")
                         .ghost()
                         .small()
                         .icon(IconName::ArrowUp)
                         .icon_only()
-                        .tooltip("滚动到顶部（最新一条）")
+                        .tooltip("滚动到顶部（最早一条）")
                         .disabled(self.tasks.is_empty())
                         .clicked()
                     {
@@ -2629,7 +2641,7 @@ impl AdbTools {
                         .small()
                         .icon(IconName::ArrowDown)
                         .icon_only()
-                        .tooltip("滚到底部（最早一条）")
+                        .tooltip("滚到底部（最新一条）")
                         .disabled(self.tasks.is_empty())
                         .clicked()
                     {
@@ -2666,9 +2678,12 @@ impl AdbTools {
                         .text_sm()
                         .text_color(theme.muted_foreground);
                 }
-                let (_, area) = ui.scroll().fill().children_with_response(|ui| {
+                // 贴着底部时才跟着新内容走（像聊天/日志）：本来就停在底部的话，新任务是
+                // 跟到底的；翻上去看旧结果就不打扰，等自己滚回底部再接着跟。滚动区首次
+                // 出现直接落在末尾，所以打开就是最新一条。
+                let (_, area) = ui.scroll().fill().stick_to_end().children_with_response(|ui| {
                     ui.column().w_fill().gap(8).children(|ui| {
-                        for task in tasks.iter().rev() {
+                        for task in tasks.iter() {
                             self.task_view(ui, task);
                         }
                     });
@@ -3691,22 +3706,29 @@ impl App for AdbTools {
         self.pump();
         self.tick(ui);
 
-        // 自己算两栏宽度：左栏留给设备，右栏固定给命令控制台。
+        // 两栏按权重分配可用宽度（左 6 : 右 4）：先扣掉外层内边距和两栏间距，
+        // 再按权重切，左栏取剩余。不再是「右栏按窗口宽算、左栏手算 32 的残差」，
+        // 所以全屏放大时两栏等比变宽，也不会因为保底钳制而把右栏挤出窗口。
         let (window_width, window_height) = ui.window_size();
-        let right_width = (window_width * 0.38).clamp(360.0, 460.0);
-        let left_width = (window_width - 32.0 - right_width).max(320.0);
+        let avail = window_width - PANE_PAD * 2.0 - PANE_GAP;
+        // 先按权重取，再保证左栏不低于 LEFT_MIN（此时右栏让位），最后兜住右栏自身窄限。
+        // 用 min().max() 而不是 clamp()：avail 极端小时上下界会颠倒，clamp 会 panic。
+        let right_width = (avail * RIGHT_WEIGHT)
+            .min(avail - LEFT_MIN)
+            .max(RIGHT_MIN);
+        let left_width = avail - right_width;
 
         ui.column()
             .w(window_width)
             .h(window_height)
-            .p(10)
+            .p(PANE_PAD)
             .gap(8)
             .children(|ui| {
                 self.header(ui);
                 ui.row()
                     .w_fill()
                     .h(Sizing::Grow(1.0))
-                    .gap(12)
+                    .gap(PANE_GAP)
                     .children(|ui| {
                         self.left_pane(ui, left_width);
                         self.right_pane(ui, right_width);
