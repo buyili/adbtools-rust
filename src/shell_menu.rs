@@ -12,6 +12,10 @@
 //! | Debug | `ADBToolsRust_Debug` | 使用 ADBTools (Rust Debug) 打开 |
 //! | Release | `ADBToolsRust` | 使用 ADBTools (Rust) 打开 |
 //!
+//! 菜单图标写在菜单项下的 `Icon` **值**（REG_SZ，`"<exe>",0`），不是 `Icon` 子键——
+//! Win11 的 Explorer 不再回退去读子键的默认值，写成子键图标就不显示。老版本写成子键的，
+//! `install` 时会顺手删掉（同名值与子键能共存，留着反而让图标行为不确定）。
+//!
 //! 实现走 `reg.exe`，和原版完全一致。直接调 advapi32 也试过，但
 //! `RegCreateKeyExW` 打开已存在的键会莫名返回 ERROR_ACCESS_DENIED（权限其实是够的），
 //! 而原版这套命令行在这台机器上一直是好的，没必要为了「不启子进程」去啃这个问题。
@@ -52,10 +56,6 @@ impl Menu {
     fn command_path(&self) -> String {
         format!("{}\\command", self.reg_path())
     }
-
-    fn icon_path(&self) -> String {
-        format!("{}\\Icon", self.reg_path())
-    }
 }
 
 /// 菜单项的注册状态。
@@ -63,8 +63,12 @@ impl Menu {
 pub enum State {
     /// 没注册。
     Missing,
-    /// 已注册；`path` 是注册表里那个 exe，`None` 表示没读到（键在但 command 空）。
-    Installed { path: Option<String> },
+    /// 已注册；`path` 是注册表里那个 exe，`None` 表示没读到（键在但 command 空）；
+    /// `label` 是注册表里实际写的菜单文案（菜单项的默认值），`None` 表示没读到。
+    Installed {
+        path: Option<String>,
+        label: Option<String>,
+    },
 }
 
 impl State {
@@ -72,10 +76,18 @@ impl State {
         matches!(self, State::Installed { .. })
     }
 
+    /// 注册表里实际的菜单文案；没注册或没读到返回 `None`。
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            State::Installed { label, .. } => label.as_deref(),
+            State::Missing => None,
+        }
+    }
+
     /// 已注册的 exe 和当前 exe 不是同一个 → 建议更新（exe 被挪走了或换了构建）。
     pub fn stale(&self, exe: &str) -> bool {
         match self {
-            State::Installed { path: Some(path) } => !path.eq_ignore_ascii_case(exe),
+            State::Installed { path: Some(path), .. } => !path.eq_ignore_ascii_case(exe),
             _ => false,
         }
     }
@@ -88,17 +100,19 @@ pub fn exe_path() -> String {
         .unwrap_or_default()
 }
 
-/// 查当前构建模式菜单项的注册状态。
+/// 查当前构建模式菜单项的注册状态。菜单文案一并读出来，设置界面展示的就是注册表里的真值。
 pub fn status() -> State {
     let menu = current();
+    let label = read_default(&menu.reg_path());
     if let Some(command) = read_default(&menu.command_path()) {
         return State::Installed {
             path: quoted_path(&command),
+            label,
         };
     }
     // command 没读到，但键本身在（例如只写了显示名）也算装了。
-    if read_default(&menu.reg_path()).is_some() {
-        return State::Installed { path: None };
+    if label.is_some() {
+        return State::Installed { path: None, label };
     }
     State::Missing
 }
@@ -107,14 +121,20 @@ pub fn status() -> State {
 pub fn install() -> Result<(), String> {
     let menu = current();
     let exe = exe_path();
-    // 三层：菜单项本身（默认值 = 显示文字）、Icon 子键、command 子键。
-    for (key, value) in [
-        (menu.reg_path(), menu.label.to_string()),
-        (menu.icon_path(), format!("\"{exe}\"")),
-        (menu.command_path(), format!("\"{exe}\" \"%1\"")),
-    ] {
-        add_default(&key, &value).map_err(|err| format!("{key}：{err}"))?;
-    }
+    let verb = menu.reg_path();
+    // 菜单项本身：默认值 = 显示文字。先建键——后面写 `Icon` 值时它必须已经存在，
+    // 否则 reg.exe 会报「系统找不到指定的注册表项」。
+    add_default(&verb, menu.label).map_err(|err| format!("{verb}：{err}"))?;
+    // `Icon` 是菜单项下的**命名值**（不是子键），数据形如 `"C:\path\app.exe",0`：
+    // 引号只包路径，逗号和图标序号在引号外。
+    add_value(&verb, "Icon", &format!("\"{exe}\",0"))
+        .map_err(|err| format!("{verb}\\Icon：{err}"))?;
+    // command 子键：`%1` 由 Shell 替换成被右键对象的路径。
+    let command = format!("{}\\command", verb);
+    add_default(&command, &format!("\"{exe}\" \"%1\"")).map_err(|err| format!("{command}：{err}"))?;
+    // 老版本把 Icon 写成了同名子键，值不会顶掉子键、两者会共存让图标行为不确定，
+    // 这里顺手删掉旧子键；新机器本来就没有，删失败不影响安装。
+    let _ = run_reg(&["delete", &format!("{verb}\\Icon"), "/f"]);
     Ok(())
 }
 
@@ -132,6 +152,16 @@ pub fn uninstall() -> Result<(), String> {
 /// 写一个子键的默认值。
 fn add_default(key: &str, value: &str) -> Result<(), String> {
     let (code, output) = run_reg(&["add", key, "/ve", "/t", "REG_SZ", "/d", value, "/f"]);
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("reg add 退出码 {code}：{}", output.trim()))
+    }
+}
+
+/// 写一个命名值（`/v <name>`）。键必须已存在。
+fn add_value(key: &str, name: &str, value: &str) -> Result<(), String> {
+    let (code, output) = run_reg(&["add", key, "/v", name, "/t", "REG_SZ", "/d", value, "/f"]);
     if code == 0 {
         Ok(())
     } else {
@@ -273,11 +303,15 @@ mod tests {
     fn stale_compares_ignoring_case() {
         let state = State::Installed {
             path: Some("C:\\App\\ADBTools.exe".to_string()),
+            label: Some("使用 ADBTools 打开".to_string()),
         };
         // 只是大小写不同不算过期。
         assert!(!state.stale("c:\\app\\adbtools.exe"));
         assert!(state.stale("C:\\Other\\ADBTools.exe"));
         assert!(!State::Missing.stale("whatever"));
+        // 设置界面展示用的就是注册表里的文案。
+        assert_eq!(state.label(), Some("使用 ADBTools 打开"));
+        assert_eq!(State::Missing.label(), None);
     }
 
     #[test]

@@ -3218,6 +3218,11 @@ impl AdbTools {
         let menu = shell_menu::current();
         let menu_exe = shell_menu::exe_path();
         let menu_state = self.shell_menu.clone().unwrap_or(shell_menu::State::Missing);
+        // 菜单名称展示注册表里的真值——老版本装过的文案可能和当前 build 不一样，界面照实显示。
+        let registered_label = menu_state.label().map(str::to_string);
+        let menu_label = registered_label
+            .clone()
+            .unwrap_or_else(|| menu.label.to_string());
         let mut menu_install = false;
         let mut menu_remove = false;
         ui.dialog("shell_menu").title("右键菜单").children(|ui| {
@@ -3227,7 +3232,7 @@ impl AdbTools {
                 .text_color(theme.muted_foreground);
             for (label, value) in [
                 ("当前构建", menu.mode.to_string()),
-                ("菜单名称", menu.label.to_string()),
+                ("菜单名称", menu_label.clone()),
                 ("作用范围", "所有文件 (*)".to_string()),
             ] {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -3237,6 +3242,15 @@ impl AdbTools {
                         .w(64);
                     ui.text(value).text_sm().mono();
                 });
+            }
+            if let Some(registered) = &registered_label {
+                if registered.as_str() != menu.label {
+                    ui.text(format!(
+                        "注册表里写的是「{registered}」，和当前版本不一样，点下面的「更新」刷新"
+                    ))
+                    .text_sm()
+                    .text_color(theme.warning);
+                }
             }
             // 路径太长，对话框一行放不下：标签自己一行，值另起一行铺满宽度折行显示，
             // 既不截断也能选中复制。
@@ -3252,7 +3266,9 @@ impl AdbTools {
                     ("✓ 右键菜单已正确注册", theme.success)
                 };
                 ui.text(text).text_sm().text_color(color);
-                if let shell_menu::State::Installed { path: Some(path) } = &menu_state {
+                if let shell_menu::State::Installed {
+                    path: Some(path), ..
+                } = &menu_state {
                     if stale {
                         ui.text("已注册的 EXE")
                             .text_sm()
