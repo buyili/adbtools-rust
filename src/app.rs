@@ -2093,9 +2093,12 @@ impl AdbTools {
                 // 断开只对网络设备有意义；历史 / mDNS 行的 serial 同样带端口，要排掉。
                 // 掉线（offline）的无线设备也留着断开，先断开再重连是常规操作。
                 let show_disconnect = device.wifi && !is_history && !is_mdns;
-                if online && !device.wifi {
+                // 两个无线按钮给所有在线设备，USB 和 Wi-Fi 连着都给：Wi-Fi 连着时
+                // 也可能要重开端口（adbd 重启后重新监听），或者把不稳定的 mDNS
+                // 连接换成固定的 ip:5555。和 Flutter 版保持一致。
+                if online {
                     if ui
-                        .button("TCP/IP")
+                        .button("Open TCP/IP")
                         .ghost()
                         .small()
                         .tooltip("开启无线调试端口 5555")
@@ -2105,7 +2108,7 @@ impl AdbTools {
                         self.run_tcpip(&serial);
                     }
                     if ui
-                        .button("Wi-Fi")
+                        .button("Connect over Wi-Fi")
                         .ghost()
                         .small()
                         .tooltip("开启端口并连接到当前 Wi-Fi")
