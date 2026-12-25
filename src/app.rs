@@ -546,6 +546,7 @@ impl AdbTools {
             for device in devices.iter_mut().filter(|d| d.connected) {
                 adb.enrich(device);
             }
+            dedupe_mdns_transports(&mut devices);
             let _ = tx.send(Msg::Devices {
                 devices,
                 raw,
@@ -671,16 +672,16 @@ impl AdbTools {
                                     wifi: true,
                                     origin: Origin::Mdns,
                                     state: DevState::Offline,
+                                    // 实例名留着：靠它认出「无线调试连着、serial 是 mDNS 名字」的行。
+                                    device: service.instance.clone(),
                                     ..Default::default()
                                 })
                                 .collect();
                             // 原始结果全部留着：列表要不要显示由 `mdns_view` 按「已连接」
                             // 过滤，这样「发现了几个」和「现在列几个」能分开算。
-                            let connected: Vec<String> =
-                                self.connected.iter().map(|d| host_of(&d.serial)).collect();
                             let found = list
                                 .iter()
-                                .filter(|device| !connected.contains(&host_of(&device.serial)))
+                                .filter(|device| !mdns_already_connected(device, &self.connected))
                                 .count();
                             self.mdns_note = None;
                             self.mdns_scanned = true;
@@ -930,10 +931,9 @@ impl AdbTools {
     }
 
     fn mdns_view(&self) -> Vec<Device> {
-        let connected: Vec<String> = self.connected.iter().map(|d| host_of(&d.serial)).collect();
         self.mdns
             .iter()
-            .filter(|service| !connected.contains(&host_of(&service.serial)))
+            .filter(|service| !mdns_already_connected(service, &self.connected))
             .cloned()
             .collect()
     }
@@ -2682,7 +2682,9 @@ impl AdbTools {
                 // 跟到底的；翻上去看旧结果就不打扰，等自己滚回底部再接着跟。滚动区首次
                 // 出现直接落在末尾，所以打开就是最新一条。
                 let (_, area) = ui.scroll().fill().stick_to_end().children_with_response(|ui| {
-                    ui.column().w_fill().gap(8).children(|ui| {
+                    // 组内紧、组间松：命令和它自己的输出还是一条（task_view 里 gap 2），
+                    // 任务与任务之间留一段空白，输出再长也能一眼分出下一条命令从哪开始。
+                    ui.column().w_fill().gap(16).children(|ui| {
                         for task in tasks.iter() {
                             self.task_view(ui, task);
                         }
@@ -3807,6 +3809,41 @@ fn host_of(serial: &str) -> String {    serial
         .unwrap_or_else(|| serial.to_string())
 }
 
+/// `adb-xxxx-xxxx._adb-tls-connect._tcp` → `adb-xxxx-xxxx`（mDNS 实例名）。
+fn mdns_instance_of(serial: &str) -> Option<&str> {
+    serial.split_once("._adb-tls-").map(|(instance, _)| instance)
+}
+
+/// 这条 mDNS 发现是不是已经连着了：连着的那台可能是 ip:port，也可能是 mDNS 名字（无线调试）。
+fn mdns_already_connected(service: &Device, connected: &[Device]) -> bool {
+    let host = host_of(&service.serial);
+    connected.iter().any(|device| {
+        host_of(&device.serial) == host
+            || mdns_instance_of(&device.serial).is_some_and(|name| name == service.device)
+    })
+}
+
+/// 同一台手机在「无线调试」和「手动 Connect」下会各占一条 transport：一条 serial 是
+/// mDNS 名字，一条是 ip:port。用 `ro.serialno` 认出重复后丢掉 mDNS 那条 —— ip:port
+/// 能重连、也能写进历史记录。硬件号读不到时不猜，宁可多列一条，也不把两台同型号手机并掉。
+fn dedupe_mdns_transports(devices: &mut Vec<Device>) {
+    let direct: Vec<String> = devices
+        .iter()
+        .filter(|device| device.connected && !adb::is_mdns_service_serial(&device.serial))
+        .filter_map(|device| device.hardware_id.clone())
+        .collect();
+    if direct.is_empty() {
+        return;
+    }
+    devices.retain(|device| {
+        !adb::is_mdns_service_serial(&device.serial)
+            || device
+                .hardware_id
+                .as_ref()
+                .map_or(true, |id| !direct.contains(id))
+    });
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -4089,5 +4126,85 @@ mod tests {
         );
         // 手写带 adb 前缀的写法也要能跑。
         assert_eq!(example_args("adb version", None), vec!["version"]);
+    }
+
+    #[test]
+    fn dedupes_mdns_transport_of_the_same_handset() {
+        let handset = |serial: &str| Device {
+            serial: serial.to_string(),
+            hardware_id: Some("bb0c022c".to_string()),
+            connected: true,
+            wifi: true,
+            ..Default::default()
+        };
+        let mut devices = vec![
+            handset("192.168.1.116:41363"),
+            handset("adb-bb0c022c-Pj0nX2._adb-tls-connect._tcp"),
+        ];
+        dedupe_mdns_transports(&mut devices);
+        assert_eq!(devices.len(), 1, "同一台手机只留 ip:port 那条");
+        assert_eq!(devices[0].serial, "192.168.1.116:41363");
+    }
+
+    #[test]
+    fn keeps_mdns_transport_when_it_is_the_only_one() {
+        let mut devices = vec![Device {
+            serial: "adb-bb0c022c-Pj0nX2._adb-tls-connect._tcp".to_string(),
+            hardware_id: Some("bb0c022c".to_string()),
+            connected: true,
+            wifi: true,
+            ..Default::default()
+        }];
+        dedupe_mdns_transports(&mut devices);
+        assert_eq!(devices.len(), 1, "只靠无线调试连着时不能被去重掉");
+    }
+
+    #[test]
+    fn keeps_same_model_phones_without_hardware_id() {
+        // 硬件号读不到时宁可多一条，也不把两台同型号手机并成一台。
+        let mut devices = vec![
+            Device {
+                serial: "192.168.1.116:41363".to_string(),
+                model: "22021211RC".to_string(),
+                connected: true,
+                wifi: true,
+                ..Default::default()
+            },
+            Device {
+                serial: "adb-xxxxxxxx-Pj0nX2._adb-tls-connect._tcp".to_string(),
+                model: "22021211RC".to_string(),
+                connected: true,
+                wifi: true,
+                ..Default::default()
+            },
+        ];
+        dedupe_mdns_transports(&mut devices);
+        assert_eq!(devices.len(), 2);
+    }
+
+    #[test]
+    fn mdns_row_is_hidden_once_the_same_phone_is_connected() {
+        let connected = vec![Device {
+            serial: "adb-bb0c022c-Pj0nX2._adb-tls-connect._tcp".to_string(),
+            connected: true,
+            wifi: true,
+            ..Default::default()
+        }];
+        let same = Device {
+            serial: "192.168.1.116:41363".to_string(),
+            device: "adb-bb0c022c-Pj0nX2".to_string(),
+            origin: Origin::Mdns,
+            ..Default::default()
+        };
+        assert!(mdns_already_connected(&same, &connected));
+
+        // 别的实例（另一台手机）还是要照常列出来。
+        let other = Device {
+            serial: "192.168.1.117:38455".to_string(),
+            device: "adb-4898d106-6o5tOo".to_string(),
+            origin: Origin::Mdns,
+            ..Default::default()
+        };
+        assert!(!mdns_already_connected(&other, &connected));
     }
 }

@@ -222,42 +222,7 @@ impl Adb {
     /// `adb devices -l`，返回设备列表和原始输出。
     pub fn list_devices(&self) -> (Vec<Device>, String) {
         let out = self.run(&["devices", "-l"]);
-        let mut devices = Vec::new();
-        for line in out.stdout.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("List of") || line.starts_with('*') {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let (Some(serial), Some(state)) = (parts.next(), parts.next()) else {
-                continue;
-            };
-            // mDNS 的配对服务不是设备。
-            if is_mdns_service_serial(serial) {
-                continue;
-            }
-            let mut device = Device {
-                serial: serial.to_string(),
-                state: DevState::parse(state),
-                wifi: serial.contains(':'),
-                connected: state == "device",
-                ..Default::default()
-            };
-            for pair in parts {
-                let Some((key, value)) = pair.split_once(':') else {
-                    continue;
-                };
-                match key {
-                    "product" => device.product = value.to_string(),
-                    "model" => device.model = value.to_string(),
-                    "device" => device.device = value.to_string(),
-                    "transport_id" => device.transport_id = value.to_string(),
-                    _ => {}
-                }
-            }
-            devices.push(device);
-        }
-        (devices, out.text())
+        (parse_devices(&out.stdout), out.text())
     }
 
     /// 一次 shell 往返把品牌、型号、硬件 ID、别名都读回来。
@@ -453,7 +418,53 @@ pub struct MdnsService {
     pub instance: String,
 }
 
+/// 解析 `adb devices -l` 的输出。
+fn parse_devices(stdout: &str) -> Vec<Device> {
+    let mut devices = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("List of") || line.starts_with('*') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(serial), Some(state)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        // 手机用无线调试连上时 serial 本身就是 mDNS 名字
+        // （`adb-xxxx-xxxx._adb-tls-connect._tcp`），那是真设备；只有没连上的才是服务残留。
+        let mdns_name = is_mdns_service_serial(serial);
+        let connected = state == "device";
+        if mdns_name && !connected {
+            continue;
+        }
+        let mut device = Device {
+            serial: serial.to_string(),
+            state: DevState::parse(state),
+            wifi: serial.contains(':') || mdns_name,
+            connected,
+            ..Default::default()
+        };
+        for pair in parts {
+            let Some((key, value)) = pair.split_once(':') else {
+                continue;
+            };
+            match key {
+                "product" => device.product = value.to_string(),
+                "model" => device.model = value.to_string(),
+                "device" => device.device = value.to_string(),
+                "transport_id" => device.transport_id = value.to_string(),
+                _ => {}
+            }
+        }
+        devices.push(device);
+    }
+    devices
+}
+
 /// `adb-xxxx-xxxx._adb-tls-connect._tcp` 这种是服务名，不是设备序号。
+///
+/// 用无线调试连上的手机，`adb devices` 里的 serial 就是这个服务名；它本身能当 `-s` 用，
+/// 能跑 shell、能断开，只是每次重连都会变，所以不写进历史记录。
 pub fn is_mdns_service_serial(serial: &str) -> bool {
     serial.contains("_adb-tls-") || serial.contains("._tcp")
 }
@@ -629,6 +640,45 @@ mod failed_tests {
     #[test]
     fn error_inside_text_is_ignored() {
         assert!(!out("some error: but not at line start", "", true).failed());
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::parse_devices;
+
+    const MDNS: &str =
+        "adb-bb0c022c-Pj0nX2._adb-tls-connect._tcp device product:munch model:22021211RC \
+         device:munch transport_id:1";
+
+    /// 真机实测：手机只开了无线调试、由 adb 自动认领时，serial 就是 mDNS 名字。
+    /// 老代码把它当「配对服务」整条丢掉，Devices 面板因此显示 0 台。
+    #[test]
+    fn keeps_connected_mdns_transport() {
+        let devices = parse_devices(&format!("List of devices attached\n{MDNS}\n"));
+        assert_eq!(devices.len(), 1);
+        assert_eq!(
+            devices[0].serial,
+            "adb-bb0c022c-Pj0nX2._adb-tls-connect._tcp"
+        );
+        assert!(devices[0].connected);
+        assert!(devices[0].wifi, "无线调试的设备要按无线设备显示");
+        assert_eq!(devices[0].model, "22021211RC");
+    }
+
+    #[test]
+    fn drops_offline_mdns_service() {
+        let line = "adb-bb0c022c-Pj0nX2._adb-tls-connect._tcp offline transport_id:3";
+        assert!(parse_devices(&format!("List of devices attached\n{line}\n")).is_empty());
+    }
+
+    #[test]
+    fn keeps_both_transports_of_one_handset() {
+        // 同一台手机同时以 ip:port 和 mDNS 名字在线，解析阶段都留；去重交给 app 侧按 serialno 做。
+        let ip = "192.168.1.116:41363 device product:munch model:22021211RC device:munch transport_id:88";
+        let devices = parse_devices(&format!("List of devices attached\n{ip}\n{MDNS}\n"));
+        assert_eq!(devices.len(), 2);
+        assert!(devices.iter().all(|device| device.wifi));
     }
 }
 
