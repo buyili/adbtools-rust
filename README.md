@@ -7,22 +7,24 @@
 ## 功能
 
 - **设备列表**：`adb devices -l` 每 10 秒刷新，区分 USB / 无线设备，自动补全品牌 + 型号（一次 `shell` 往返读 7 个属性），支持读取手机端自定义设备名（`settings get global adb_tools_device_name`，`b64:` 前缀按 base64url 解码）
-- **无线连接**：`IP:端口` 直连、mDNS 自动发现（只收 `_adb-tls-connect`，30 秒节流）、配对（`adb pair`）、USB 设备一键 `tcpip 5555` + 切到当前 Wi-Fi
-- **mDNS 区块**：`Local（mDNS）` 独立成块，右上角可手动刷新；扫描期间按钮置灰、标题右侧显示「扫描中…」，结束后显示过滤后的条数，手动刷新失败保留上次结果并把错误首行写在标题旁。adb 输出里同名服务的 ` (2)` 后缀按 TAB 分列解析（以前按空白切会整行丢掉新端口）；已经连上的设备按 IP 从列表里去掉，条数跟着变 0，空态提示对应改成「发现的设备都已经连接」
+- **无线连接**：`IP:端口` 直连、mDNS 自动发现（只收 `_adb-tls-connect`，30 秒节流）、配对（`adb pair`）；设备行上的 `TCP/IP`（`adb tcpip 5555`）和 `Wi-Fi`（开端口 + 连到当前 Wi-Fi）两个按钮对**所有在线设备**都显示 —— Wi-Fi 连着时也可能要重开端口（adbd 重启后得重新监听），或者把不稳定的 mDNS 连接换成固定的 `ip:5555`
+- **mDNS 区块**：`Local（mDNS）` 独立成块，右上角可手动刷新；扫描期间按钮置灰、标题右侧显示「扫描中…」，结束后显示过滤后的条数，手动刷新失败保留上次结果并把错误首行写在标题旁。adb 输出里同名服务的 ` (2)` 后缀按 TAB 分列解析（以前按空白切会整行丢掉新端口）；已经连上的设备按 IP 从列表里去掉，条数跟着变 0，空态提示对应改成「发现的设备都已经连接」；无线调试直接连上的设备（serial 就是 mDNS 名字）不再被当成残留丢掉，同一台手机同时有 `ip:port` 和 mDNS 两条 transport 时按硬件号去重、只留能重连也能进历史的那条（硬件号读不到时宁可多列一条，不把两台同型号手机并掉）
 - **扫码配对**：点 `Pair` 直接出二维码，手机「开发者选项 → 无线调试 → 使用二维码配对设备」扫一下即可 —— 手机扫到后会以二维码里的服务名广播 `_adb-tls-pairing._tcp`，这边从 mDNS 认出来自动 `adb pair`，再顺着 `_adb-tls-connect._tcp` 自动 `adb connect`，配对成功自动关框。二维码 2 分钟有效，右下角有倒计时（最后 20 秒变红），过期后二维码收起来、提示换一张；Android 11 以下没有扫码入口，用「改用配对码」手输 IP:端口和 6 位码
 - **历史设备**：连过的设备落盘保存，列表里直接一键重连；行内 `↗` 把这台的 `IP` 和端口填回顶部两个输入框（光标落在 IP 末尾），改完再 `Connect`。mDNS 发现的行同样有这个入口，USB 设备没有端口，所以不显示
 - **断开连接**：无线设备行内就有红色的断链按钮，点一下走 `adb disconnect <serial>`，掉线（offline）的无线设备也能先断开重连；USB 设备不显示（对它断开没有意义）
-- **scrcpy 投屏**：码率 1–128 Mbps、关屏、显示触控、保持唤醒四个选项，参数拼好后脱离进程启动，输出实时回填
+- **scrcpy 投屏**：码率 1–128 Mbps、关屏、显示触控、保持唤醒四个选项，参数拼好后以 `CREATE_NO_WINDOW` 起独立进程（不会顺带蹦出一串终端黑框），输出实时回填
 - **APK 安装 / 文件推送**：拖拽文件到窗口或点选文件，安装走 `adb install -r`，推送走 `adb push --sync` 到 `/sdcard/ADBTools/`
-- **命令控制台**：随便写 `adb …` / `scrcpy …` / `shell …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；`Examples` 里有 18 条常用命令，点命令本身直接执行，点行尾的「填入」把它放进输入框（光标停在末尾，改完再按 Execute 或回车）。不需要设备的 `version` / `devices` / `mdns` 不挑设备，`shell …` 那类没选设备时置灰；`shell` 后面的整段原样交给手机端 shell，管道和引号都能用
-- **已执行命令的四个操作**：输出区每条命令右侧有复制、查看完整输出（弹窗看可选中全文）、填入输入框（改完再跑）、重跑。重跑沿用原来的设备和超时，`install` / `push` / `uninstall` / `pm clear` / 单独的 `rm` 会先弹确认框，设备掉线则直接拒绝；命令太长时命令和输出都按面板宽度折行，不横向截断。命令框的 `Clear` 只清输入，输出标题右侧的 `Clear` 清输出列表
+- **命令控制台**：随便写 `adb …` / `scrcpy …` / `shell …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip`，其余按 `adb -s <serial> shell …` 执行；输入框下方先给一行预览，告诉你这条最终会怎么跑。`Examples` 里有 18 条常用命令，点命令本身直接执行，点行尾的「填入」把它放进输入框（光标停在末尾，改完再按 Execute 或回车）；`version` / `devices` / `mdns` 这类不挑设备的示例没选设备也能跑，`shell …` 那类未选设备时置灰（`Execute` 按钮同样要选设备才亮）。`shell` 后面的整段原样交给手机端 shell，管道和引号都能用
+- **已执行命令的四个操作**：输出区每条命令右侧有复制、查看完整输出（弹窗看可选中全文）、填入输入框（改完再跑）、重跑。重跑沿用原来的设备和超时，`install` / `push` / `uninstall` / `pm clear` / 单独的 `rm` 会先弹确认框，设备掉线则直接拒绝；命令太长时命令和输出都按面板宽度折行，不横向截断。输出区按时间正序（最早一条在上），本来就停在底部时新输出自动跟随，翻上去看旧结果就不打扰；单条输出底部留 20px、任务之间合计 28px。标题行还能一键滚到顶部 / 底部。命令框的 `Clear` 只清输入，输出标题右侧的 `Clear` 清输出列表
 - **命令自动补全**：接的是原版那份 43 KB 数据集（202 条命令 + 20 条 adb 子命令 + 59 条权限），外加设备上已安装的包名，四类候选随输入实时出现：命令、`adb` 子命令、`pm grant/revoke` 的权限、`pm enable/disable` 的包名；↑↓ 选、Tab / Enter 填入（光标留在末尾）或直接鼠标点，Esc 收起。`adb shell …` / `adb exec-out …` 之后会自动回到普通 shell 的补全规则
-- **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、窗口与 exe 图标、输出记录可清空
-- **资源管理器右键菜单**：左下角「右键菜单」按钮管 Windows Shell 的「使用 ADBTools 打开」—— 注册在 `HKCU\Software\Classes\*\shell\ADBTools`（对任意文件生效，不需要管理员），`command` 里留 `%1`，点一下就把文件带进待安装列表。已注册但 exe 换了位置会提示「更新」；Debug / Release 用不同 key，两份能共存
-- **在线更新**：About 里查 GitHub 上的最新 Release（`api.github.com/repos/buyili/adbtools-rust/releases/latest`），比版本号发现新版就摊开说明，点「下载并安装」把 `*-setup.exe` 下到 `%TEMP%\adbtools-rust-update\`，用 Release 资产自带的 `digest` 做 SHA256 校验，校验通过才给「退出并安装」——走 `ShellExecute(..., "runas")` 弹 UAC 拉起 NSIS 向导，然后本进程退出，否则安装包换不掉 exe。下载中途能取消（curl 被掐掉、半截文件删掉），换页/关框不影响下载；发现新版本时顶栏「环境」左边多一个 `↑ v1.0.3` 小徽标。启动时自动查一次、一天最多一次（`update.autoCheck=0` 关掉），HTTP 走系统自带的 `curl.exe`，没引 HTTP 库
+- **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、窗口与 exe 图标、输出记录可清空；主界面左右两栏按可用宽度 6:4 加权分配，全屏时等比放大，缩到最小宽度也不会溢出
+- **资源管理器右键菜单**：顶栏「右键菜单」按钮（图标随状态：已注册是勾、没装是加号）管 Windows Shell 的「使用 ADBTools (Rust) 打开」—— 注册在 `HKCU\Software\Classes\*\shell\ADBToolsRust`（对任意文件生效，不需要管理员），`command` 里留 `%1`，点一下就把文件带进待安装列表。菜单图标写成菜单项下的 `Icon` **命名值**（`"<exe>",0`），不是子键 —— Win11 的 Explorer 不再回退去读子键；对话框里显示当前构建、注册表里真实的菜单名和 `EXE 路径`，exe 换了位置或文案和当前 build 不一致就提示「更新」。Debug / Release 用不同 key（`ADBToolsRust_Debug` / `ADBToolsRust`），两份能共存，也和 Flutter 版的 `ADBTools` 各装各的
+- **在线更新**：About 里查 GitHub 上的最新 Release（`api.github.com/repos/buyili/adbtools-rust/releases/latest`），比版本号发现新版就摊开说明，点「下载并安装」把 `*-setup.exe` 下到 `%TEMP%\adbtools-rust-update\`，用 Release 资产自带的 `digest` 做 SHA256 校验，校验通过才给「退出并安装」——走 `ShellExecute(..., "runas")` 弹 UAC 拉起 NSIS 向导，然后本进程退出，否则安装包换不掉 exe。下载中途能取消（curl 被掐掉、半截文件删掉），换页/关框不影响下载；发现新版本时顶栏「环境」左边多一个 `↑ v1.0.8` 小徽标。启动时自动查一次、一天最多一次（`update.autoCheck=0` 关掉），HTTP 走系统自带的 `curl.exe`，没引 HTTP 库
 - **单实例**：再从右键菜单打开第二个文件时，新进程把路径转给已在跑的窗口（`127.0.0.1:6765/6766`）后自己退出，老窗口被拉到前台、文件直接入列。端口和 Flutter 版的 6665/6666 是分开的，两个版本可以同时开，互不抢文件
 - **Debug / Release 区分**：Debug 构建顶栏版本号后面挂一个橙边「Debug」小徽标，窗口标题是 `ADB Tools — Debug`（Release 就是 `ADB Tools`，不带标记），托盘悬停提示和 About 也跟着带；About 里还写了单实例端口和当前 exe 路径，方便确认右键打开的文件进了哪个进程。两版同时开时任务栏上是两个图标，不会合并
 - **托盘**：点窗口的关闭按钮不退出，而是把窗口藏到托盘（图标在通知区的溢出栏里）。托盘图标左键单击唤回窗口并强制刷新一次设备 / mDNS，右键出「打开主窗口 / 退出」；真要退出走托盘菜单的「退出」或顶栏 `Exit`。开关在顶栏「环境」对话框里（`settings.ini` 的 `window.closeToTray=1`），关掉后关闭按钮恢复成直接退出。窗口藏在托盘时，从资源管理器右键再打开一个文件也会把它叫回来
+
+按模块拆开的完整功能清单（规则、实现要点、代码位置）见 [docs/features.md](docs/features.md)。
 
 ## 构建与运行
 
@@ -58,7 +60,7 @@ pwsh -File scripts\make-icon.ps1
 pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 ```
 
-产物名带版本（版本号取自 `Cargo.toml`）：`adbtools-rust-1.0.0-x86_64-pc-windows-msvc.zip` 带 `.sha256`，绿色版同时解到 `dist\adbtools-rust-1.0.0\` 直接能跑。想自己跑裸 dist 命令就是 `dist build --artifacts=local`，产物在 `target\distrib\`，但那边的名字不带版本。
+产物名带版本（版本号取自 `Cargo.toml`）：`adbtools-rust-1.0.8-x86_64-pc-windows-msvc.zip` 带 `.sha256`，绿色版同时解到 `dist\adbtools-rust-1.0.8\` 直接能跑。想自己跑裸 dist 命令就是 `dist build --artifacts=local`，产物在 `target\distrib\`，但那边的名字不带版本。
 
 本机还要装 NSIS 3 才能出 setup.exe（`winget install --id NSIS.NSIS -e`）；没装时脚本会警告并跳过，只出 zip，也可以 `-SkipInstaller` 明确跳过。
 
@@ -67,7 +69,7 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 | 产物 | 结构 |
 | --- | --- |
 | `adbtools-rust-x86_64-pc-windows-msvc.zip` | 绿色版：`adbtools-rust.exe` + `tools\` + `README.md` 同层解压即用（约 20 MB） |
-| `adbtools-rust-1.0.0-x64-setup.exe` | 安装版（NSIS）：一个文件装完 exe + tools，装到 `%ProgramFiles%\adbtools-rust\bin\`；开始菜单、卸载；「加入系统 PATH」默认不勾选；`/S /D=<目录>` 静默安装，加 `/ADDPATH` 才写 PATH；升级时组件页可勾「保留现有的 adb / scrcpy」（静默 `/KEEPTOOLS`），手动换过的 adb 不被覆盖 |
+| `adbtools-rust-1.0.8-x64-setup.exe` | 安装版（NSIS）：一个文件装完 exe + tools，装到 `%ProgramFiles%\adbtools-rust\bin\`；开始菜单、卸载；「加入系统 PATH」默认不勾选；`/S /D=<目录>` 静默安装，加 `/ADDPATH` 才写 PATH；升级时组件页可勾「保留现有的 adb / scrcpy」（静默 `/KEEPTOOLS`），手动换过的 adb 不被覆盖 |
 
 ```text
 %ProgramFiles%\adbtools-rust\bin\
@@ -81,7 +83,7 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 
 ### 自动更新的前提
 
-程序里的更新只认 Release 上的 **`adbtools-rust-<版本>-x64-setup.exe`**：没有这个附件时，About 只会给出「有新版本」和「Release 页面」，不会出现下载按钮（绿色版 zip 不能自我覆盖，不参与更新）。CI 的 `nsis-setup.yml` 会在 Release 发布后自动补一个，所以正常发版不用管；但**先发 Release 再补 setup.exe 的那几分钟里，点更新会拿不到安装包**。另外 1.0.2 及更早的版本里没有更新器，从那些版本升上来还得手工装一次。
+程序里的更新只认 Release 上文件名以 **`-setup.exe`** 结尾的资产（实际产物是 `adbtools-rust-<版本>-x64-setup.exe`）：没有这个附件时，About 只会给出「有新版本」和「Release 页面」，不会出现下载按钮（绿色版 zip 不能自我覆盖，不参与更新）。CI 的 `nsis-setup.yml` 会在 Release 发布后自动补一个，所以正常发版不用管；但**先发 Release 再补 setup.exe 的那几分钟里，点更新会拿不到安装包**。另外 1.0.2 及更早的版本里没有更新器，从那些版本升上来还得手工装一次。
 
 ## 配置
 
@@ -93,6 +95,7 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 | `scrcpy.bitrate` | 码率，单位 Mbps |
 | `scrcpy.turnScreenOff` / `showTouches` / `stayAwake` | 三个投屏开关 |
 | `tool.adb` / `tool.scrcpy` | 手动指定可执行文件路径 |
+| `window.closeToTray` | `1` / `0`，点关闭按钮时隐藏到托盘（默认 `1`） |
 | `update.autoCheck` | `1` / `0`，启动时是否自动检查更新（默认开，一天最多一次） |
 | `update.lastCheck` | 上次检查的毫秒时间戳，用来算「一天一次」的节流 |
 | `alias=<key>` | 设备别名 |
@@ -108,7 +111,7 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 4. 当前工作目录
 5. `PATH`
 
-被调用的 adb 统一加了 `CREATE_NO_WINDOW`，不会闪黑框；scrcpy 用 `DETACHED_PROCESS` 独立运行。
+被调用的 adb、reg、curl 统一加了 `CREATE_NO_WINDOW`，不会闪黑框。scrcpy 也是 `CREATE_NO_WINDOW`：它自己起 adb 时会继承父进程的控制台，父进程若连控制台都没有（`DETACHED_PROCESS` 就是），系统会给每个 adb 新分配一个，一次投屏就冒出几个黑框。
 
 ## 目录
 
@@ -121,11 +124,14 @@ src/
 ├── scrcpy.rs    scrcpy 参数拼装与启动
 ├── model.rs     Device / 任务 / 配置等数据结构
 ├── qr.rs        扫码配对：生成一次性服务名 / 密码、二维码矩阵转位图
+├── autocomplete.rs  shell 命令补全：数据集解析、四类候选判定、前缀过滤
 ├── shell_menu.rs  Windows 右键菜单：注册表读写、状态判断、安装/卸载
 ├── instance.rs  单实例：端口抢占、文件路径转交给已有窗口
+├── tray.rs      托盘图标：隐藏消息窗口 + Shell_NotifyIconW，事件转给界面
 ├── update.rs    在线更新：查 Release、解析 JSON、curl 下载、sha256 校验、拉起安装包
 └── store.rs     settings.ini 读写
-assets/command_examples.json   示例命令（编译期 include_str! 进二进制）
+assets/command_examples.json       示例命令（编译期 include_str! 进二进制）
+assets/ashell_autocomplete_data.json  补全数据集：202 条命令 / 20 条 adb 子命令 / 59 个权限
 assets/icon-source.png         图标母版
 assets/icon.png / icon-white.png   透明底橙色 / 纯白 512×512
 assets/app.ico                 多尺寸图标，嵌进 exe
