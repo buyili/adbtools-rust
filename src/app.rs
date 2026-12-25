@@ -2095,10 +2095,10 @@ impl AdbTools {
                 let show_disconnect = device.wifi && !is_history && !is_mdns;
                 // 两个无线按钮给所有在线设备，USB 和 Wi-Fi 连着都给：Wi-Fi 连着时
                 // 也可能要重开端口（adbd 重启后重新监听），或者把不稳定的 mDNS
-                // 连接换成固定的 ip:5555。和 Flutter 版保持一致。
+                // 连接换成固定的 ip:5555。显示规则和 Flutter 版保持一致。
                 if online {
                     if ui
-                        .button("Open TCP/IP")
+                        .button("TCP/IP")
                         .ghost()
                         .small()
                         .tooltip("开启无线调试端口 5555")
@@ -2108,7 +2108,7 @@ impl AdbTools {
                         self.run_tcpip(&serial);
                     }
                     if ui
-                        .button("Connect over Wi-Fi")
+                        .button("Wi-Fi")
                         .ghost()
                         .small()
                         .tooltip("开启端口并连接到当前 Wi-Fi")
