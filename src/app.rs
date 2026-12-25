@@ -2682,9 +2682,10 @@ impl AdbTools {
                 // 跟到底的；翻上去看旧结果就不打扰，等自己滚回底部再接着跟。滚动区首次
                 // 出现直接落在末尾，所以打开就是最新一条。
                 let (_, area) = ui.scroll().fill().stick_to_end().children_with_response(|ui| {
-                    // 组内紧、组间松：命令和它自己的输出还是一条（task_view 里 gap 2），
-                    // 任务与任务之间留一段空白，输出再长也能一眼分出下一条命令从哪开始。
-                    ui.column().w_fill().gap(16).children(|ui| {
+                    // 组内紧、组间松：命令和它自己的输出还是一条（task_view 里 gap 2）。
+                    // 任务之间的空白主要来自输出底部的 pb(20)（见 task_view），这里只补一小段，
+                    // 合起来 28，输出再长也能一眼分出下一条命令从哪开始。
+                    ui.column().w_fill().gap(8).children(|ui| {
                         for task in tasks.iter() {
                             self.task_view(ui, task);
                         }
@@ -2875,12 +2876,16 @@ impl AdbTools {
                 });
             });
             if !task.output.trim().is_empty() {
-                ui.text(&task.output)
-                    .text_sm()
-                    .mono()
-                    .text_color(theme.muted_foreground)
-                    .w_fill()
-                    .selectable();
+                // 输出底下留 20：长输出时下一条命令不贴着最后一行，最后一条也不顶到面板底边。
+                ui.container(Style::column().w_fill().pb(20))
+                    .children(|ui| {
+                        ui.text(&task.output)
+                            .text_sm()
+                            .mono()
+                            .text_color(theme.muted_foreground)
+                            .w_fill()
+                            .selectable();
+                    });
             }
         });
         if do_copy {
