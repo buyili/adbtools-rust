@@ -1979,30 +1979,40 @@ impl AdbTools {
                     .text_sm()
                     .text_color(theme.muted_foreground);
             });
-            ui.row().gap(6).items_center().children(|ui| {
+            // 三块，两块之间一条竖线：更新徽标 ┆ 环境、右键菜单 ┆ About、退出。
+            ui.row().gap(8).items_center().children(|ui| {
                 // 有新版本（或安装包已下好还没装）时在顶栏露一个入口：平时不占位置。
-                let badge = match &self.update {
-                    UpdateState::Available(release) => Some((
-                        format!("↑ v{}", release.version),
-                        "发现新版本，点开 About 下载安装",
-                    )),
-                    UpdateState::Ready { version, .. } => Some((
-                        format!("↑ v{version}"),
-                        "安装包已就绪，点开 About 安装",
-                    )),
-                    _ => None,
-                };
-                if let Some((label, hint)) = badge {
+                if let Some((label, hint)) = self.update_badge() {
                     if ui.button(label).outline().small().tooltip(hint).clicked() {
                         ui.open_dialog("about");
                     }
+                    header_divider(ui);
                 }
-                self.env_badge(ui);
-                self.shell_menu_button(ui);
-                if ui.button("About").link().small().clicked() {
+                // 两个带状态的入口并成一组，组内贴紧，和右边的导航类入口分开。
+                ui.row().gap(4).items_center().children(|ui| {
+                    self.env_chip(ui);
+                    self.shell_menu_chip(ui);
+                });
+                header_divider(ui);
+                if ui
+                    .button("About")
+                    .icon(IconName::Info)
+                    .ghost()
+                    .small()
+                    .clicked()
+                {
                     ui.open_dialog("about");
                 }
-                if ui.button("Exit").ghost().small().clicked() {
+                // 退出只留图标：它不是日常操作，别和 About 抢注意力；tooltip 里说明关窗只是收进托盘。
+                if ui
+                    .button("Exit")
+                    .icon(IconName::Power)
+                    .ghost()
+                    .small()
+                    .icon_only()
+                    .tooltip("退出 ADB Tools（关闭窗口只是收进托盘）")
+                    .clicked()
+                {
                     ui.open_dialog("exit");
                 }
             });
@@ -2010,11 +2020,30 @@ impl AdbTools {
         ui.separator();
     }
 
+    /// 顶栏的更新入口：有新版本、或安装包已下好还没装时给 `(文案, tooltip)`，否则 `None`。
+    fn update_badge(&self) -> Option<(String, &'static str)> {
+        match &self.update {
+            UpdateState::Available(release) => Some((
+                format!("↑ v{}", release.version),
+                "发现新版本，点开 About 下载安装",
+            )),
+            UpdateState::Ready { version, .. } => Some((
+                format!("↑ v{version}"),
+                "安装包已就绪，点开 About 安装",
+            )),
+            _ => None,
+        }
+    }
+
     /// 顶栏右侧：adb / scrcpy 的就绪状态。
     ///
-    /// 两条完整路径在 900px 最小宽度下会把按钮挤出去，所以正常时收成一个「环境」按钮，
-    /// 路径放在 tooltip 和「环境」对话框里；真缺东西才把问题直接写在顶栏上。
-    fn env_badge(&mut self, ui: &mut Ui<'_>) {
+    /// 状态就写在这条按钮自己身上：都正常是「环境」，缺 adb 变红写「找不到 adb」、缺 scrcpy
+    /// 变黄写「scrcpy 未找到」。以前这两句是塞进同一行的独立文本，行宽随状态一跳一跳，
+    /// 还会把右边的 About / 退出推着走；现在只有这一条按钮会变宽。
+    ///
+    /// 两条完整路径在 900px 最小宽度下会把按钮挤出去，所以路径仍然只放在 tooltip 和
+    /// 「环境」对话框里。按钮一直在：缺东西时更要点开重新检测。
+    fn env_chip(&mut self, ui: &mut Ui<'_>) {
         let theme = ui.theme();
         // 只认 `self.adb` 真正会执行的那个路径：启动时可能解析到内置 exe，之后它被挪走
         // 但 PATH 里还有别的 adb，此时 `which` 有值不代表这台 app 调得动。反过来，
@@ -2024,10 +2053,7 @@ impl AdbTools {
         } else {
             !Path::new(&self.adb.exe).is_file()
         };
-        if adb_missing {
-            // 缺 adb 是硬故障，直接把红字写在顶栏上；按钮仍然留着，好在对话框里重新检测。
-            ui.text("找不到 adb").text_sm().text_color(theme.danger);
-        }
+        let scrcpy_missing = self.scrcpy_exe.is_none();
         let scrcpy_text = match &self.scrcpy_exe {
             Some(exe) => short_path(exe),
             None => "未找到（投屏不可用）".to_string(),
@@ -2047,26 +2073,43 @@ impl AdbTools {
             }
             None => format!("adb: {adb_text} · scrcpy: {scrcpy_text}"),
         };
-        if ui
-            .button("环境")
-            .icon(if adb_missing {
-                IconName::PlusCircle
-            } else {
-                IconName::Check
-            })
-            .link()
-            .small()
-            .tooltip(tip)
-            .clicked()
-        {
+        // 缺 adb 是硬故障（命令全跑不了），缺 scrcpy 只是投屏不可用：两种严重程度分开着色。
+        let (icon, label, tone) = if adb_missing {
+            (IconName::Alert, "找不到 adb", Some(theme.danger))
+        } else if scrcpy_missing {
+            (IconName::Alert, "scrcpy 未找到", Some(theme.warning))
+        } else {
+            (IconName::Terminal, "环境", None)
+        };
+        // ghost 按钮的文字色取 `theme.foreground`，所以故障态只在这个控件的作用域里把
+        // foreground 换掉，就能让图标和文案一起变色，不必另外挂一个状态点。
+        let clicked = match tone {
+            Some(color) => {
+                let mut tinted = theme;
+                tinted.foreground = color;
+                ui.with_theme(tinted, |ui| {
+                    ui.button(label)
+                        .icon(icon)
+                        .ghost()
+                        .small()
+                        .tooltip(tip.clone())
+                        .clicked()
+                })
+            }
+            None => ui
+                .button(label)
+                .icon(icon)
+                .ghost()
+                .small()
+                .tooltip(tip)
+                .clicked(),
+        };
+        if clicked {
             ui.open_dialog("env");
             // 每次打开都重测一次：PATH 和 server 都可能在这中间变过。
             if !self.env_probing {
                 self.detect_adb_env();
             }
-        }
-        if self.scrcpy_exe.is_none() {
-            ui.text("scrcpy 未找到").text_sm().text_color(theme.warning);
         }
     }
 
@@ -2085,8 +2128,8 @@ impl AdbTools {
     }
 
     /// 顶栏右侧的资源管理器右键菜单入口：图标带状态（勾 = 已注册，加号 = 没装），
-    /// 点开是管理对话框。
-    fn shell_menu_button(&mut self, ui: &mut Ui<'_>) {
+    /// 点开是管理对话框。没注册不算故障，所以不跟着变色。
+    fn shell_menu_chip(&mut self, ui: &mut Ui<'_>) {
         let state = self.shell_menu.get_or_insert_with(shell_menu::status);
         let installed = state.installed();
         let icon = if installed {
@@ -2102,7 +2145,7 @@ impl AdbTools {
         if ui
             .button("右键菜单")
             .icon(icon)
-            .link()
+            .ghost()
             .small()
             .tooltip(tip)
             .clicked()
@@ -4491,6 +4534,13 @@ fn short_path(path: &str) -> String {
     } else {
         path.to_string()
     }
+}
+
+/// 顶栏里分组用的竖线：1×14，颜色取主题边框，和 24 高的 `small` 按钮居中对齐。
+fn header_divider(ui: &mut Ui<'_>) {
+    let theme = ui.theme();
+    ui.container(Style::default().w(1).h(14).bg(theme.border))
+        .children(|_| {});
 }
 
 fn last_seen_text(ms: i64) -> String {

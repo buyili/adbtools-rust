@@ -154,16 +154,18 @@
 | 功能点 | 规则与实现要点 | 位置 |
 | --- | --- | --- |
 | 顶栏左侧 | 图标 + `ADB Tools` + `v<版本>`；Debug 构建多一个橙边 `Debug` 徽标；再往右是「N 台在线」 | `app::header` |
-| 更新徽标 | 有新版本 `↑ vX`、安装包已就绪同样出徽标，点了打开 About | `app::header` |
-| 环境按钮 | 平时收成一个 `环境` 按钮，路径放 tooltip（检测过后 tooltip 带 `adb / server` 版本）；缺 adb 是硬故障，顶栏直接红字「找不到 adb」；缺 scrcpy 黄色提示「scrcpy 未找到」 | `app::env_badge` |
+| 顶栏右侧布局 | 三块，两块之间一条 1×14 的竖线：`↑ vX` 更新徽标（有更新才出现）┆ `环境`、`右键菜单`（组内贴紧）┆ `About`、退出。五个入口统一 `ghost` 小按钮，高 24、内边距 10，只有更新徽标带描边（它是行动号召） | `app::header`、`app::header_divider` |
+| 更新徽标 | 有新版本 `↑ vX`、安装包已就绪同样出徽标，点了打开 About | `app::update_badge` |
+| 环境按钮 | 状态直接写在这条按钮上：都正常是 `环境`（终端图标，跟其它入口同色）；缺 scrcpy 变黄并改写成 `scrcpy 未找到`，缺 adb 变红并改写成 `找不到 adb`（硬故障优先）。adb / scrcpy 路径和版本只在 tooltip 与环境对话框里，顶栏不再单独出行内红黄字，行宽不会左右跳 | `app::env_chip` |
+| 告警着色方式 | ghost 按钮的文字色取 `theme.foreground`，故障态用 `ui.with_theme` 只在这个控件的作用域里替换 `foreground`，图标和文案一起变色，不额外挂状态点 | `app::env_chip` |
 | adb 环境检测 | 打开对话框就自动在后台探一遍：当前使用的 adb 路径 + 版本（`1.0.41 · 35.0.2`）、正在运行的 server 版本/端点/`server-status` 里报的 exe 路径、`USB 后端 · mDNS 后端 · mdns_enabled`；候选来源按「当前使用 → 随包 → 手动指定 → PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT`」去重合并，来源标签写在第二行 | `adb::probe_env`、`adb::candidates`、`app::detect_adb_env` |
 | 检测不拉起 server | 先用 `TcpStream::connect_timeout` 探 `127.0.0.1:5037`（`ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` 优先），端口不通直接判「未运行」；通了才跑 `adb server-status`。候选只跑 `adb version`，不碰 server，否则不同版本的客户端会把 server 杀掉重启 | `adb::probe_server`、`adb::server_target_from` |
 | 切换 adb | 候选列表单选，点了就写 `settings.ini` 的 `tool.adb`、重建 `Adb`、toast 提示、重新检测并刷新设备；「自动」= 清空 `tool.adb` 回到原查找顺序。版本对不上时提示下一条命令会重启 server（无线连接要重连）。探测失败的候选（不是 adb / 没权限）置灰不可选 | `app::use_adb`、`app::dialogs`（`env`） |
 | 环境对话框 | 其余：scrcpy 路径可选中复制、`点关闭按钮时隐藏到托盘` 开关、`Close` / `重新检测`（重解析工具 + 重探测，不关框） | `app::dialogs`（`env`） |
-| 右键菜单入口 | 图标随状态：已注册 = 勾，未注册 = 加号；点开管理对话框 | `app::shell_menu_button` |
+| 右键菜单入口 | 图标随状态：已注册 = 勾，未注册 = 加号（中性色，没装不算故障）；点开管理对话框 | `app::shell_menu_chip` |
 | About | 版本 + 构建类型、单实例端口与当前 exe 路径（排查「文件进了哪个进程」）、更新区、功能列表 | `app::dialogs`（`about`） |
 | 主题切换 | 右栏 `Scrcpy Options` 标题行的 `System / Light / Dark` 分段控件，改了立刻落盘，原生标题栏跟着变 | `app::right_pane`、`app::apply_theme`、`main::titlebar::sync` |
-| 退出确认 | 顶栏 `Exit` 弹确认框，说明「正在运行的 scrcpy 窗口会一起关闭」 | `app::dialogs`（`exit`） |
+| 退出确认 | 顶栏最右只留电源图标（tooltip 写明「关闭窗口只是收进托盘」），点了弹确认框，说明「正在运行的 scrcpy 窗口会一起关闭」；托盘菜单里的「退出」同样走这个确认框 | `app::header`、`app::dialogs`（`exit`） |
 | toast | 普通提示绿色、错误红色，统一走 `notice` | `app::notice`、`app::ui` |
 
 ## 10. 资源管理器右键菜单
@@ -188,7 +190,7 @@
 | 实现方式 | cpui 没有托盘 API：常驻线程 + 不可见消息窗口 + `Shell_NotifyIconW`，裸 `#[link]` 声明 Win32，不引 `windows` crate | `tray::imp` |
 | 关闭按钮 | `window.closeToTray=1` 时拦下关闭、把窗口藏到托盘；返回 `false` 后不一定还有下一帧，自己 `wake` 一下让 `update` 去 `hide_window` | `app::close_requested`、`app::update` |
 | 左键唤回 | 恢复窗口并强制刷新一次设备与 mDNS（藏起来期间没有帧，列表停在老状态） | `app::update`（`tray::Event::Open`） |
-| 右键菜单 | 「打开主窗口 / 退出」；真要退出走这里或顶栏 `Exit` | `tray::imp`、`app::update` |
+| 右键菜单 | 「打开主窗口 / 退出」；真要退出走这里或顶栏最右的电源图标按钮 | `tray::imp`、`app::update` |
 | 跨平台 | 非 Windows 整体空实现，调用点不用改 | `tray`（`#[cfg(not(windows))]`） |
 | 线程收尾 | 窗口结束后 `tray::stop()` 卸图标、退消息循环 | `tray::stop`、`main::main` |
 
