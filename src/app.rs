@@ -197,6 +197,9 @@ pub struct AdbTools {
     mdns_note: Option<String>,
     /// 是否已经扫过至少一次，没扫过就别在标题右侧写「发现 0 台」。
     mdns_scanned: bool,
+    /// 上一次扫描结果落到列表的时刻（本地时钟 `HH:MM:SS`）。存现成的字符串而不是
+    /// 时间戳：界面上只要这一个读数，不必再算时区；失败也记，好判断报错有多旧。
+    mdns_refreshed_at: Option<String>,
     /// 最近一次失败的归类；成功就清空。`mdns_note` 是它的展示文案。
     mdns_issue: Option<adb::MdnsIssue>,
     /// 失败时抓到的后端字段与 Bonjour 状态，给「排查」对话框用（只读展示）。
@@ -318,6 +321,7 @@ impl AdbTools {
             mdns: Vec::new(),
             mdns_note: None,
             mdns_scanned: false,
+            mdns_refreshed_at: None,
             mdns_issue: None,
             mdns_diag: None,
             mdns_fail_streak: 0,
@@ -809,6 +813,9 @@ impl AdbTools {
                     diagnosis,
                 } => {
                     self.scanning = false;
+                    // 数据的「新旧」就是结果落下来的这一刻：成功失败都记，失败时也能
+                    // 看出这条报错是刚发生的还是几分钟前的。
+                    self.mdns_refreshed_at = Some(clock_hms());
                     match result {
                         Ok(services) => {
                             // 只要连接端口，配对端口连不上。
@@ -2243,21 +2250,35 @@ impl AdbTools {
                                 ui.text(format!("Local（mDNS）（{}）", mdns.len()))
                                     .font_semibold();
                                 ui.row().gap(6).items_center().children(|ui| {
-                                    if self.scanning {
-                                        ui.text("扫描中…")
-                                            .text_sm()
-                                            .text_color(theme.muted_foreground);
+                                    // 状态文字统一以「上次刷新时间」打头：这一行要
+                                    // truncate，放前面才不会被先截掉，也一眼看出列表多旧。
+                                    let stamp = self.mdns_refreshed_at.clone();
+                                    let status = if self.scanning {
+                                        Some(match &stamp {
+                                            Some(stamp) => format!("扫描中… · 上次 {stamp}"),
+                                            None => "扫描中…".to_string(),
+                                        })
                                     } else if let Some(note) = &self.mdns_note {
-                                        ui.text(note.clone())
-                                            .text_sm()
-                                            .text_color(theme.muted_foreground)
-                                            .truncate();
+                                        Some(match &stamp {
+                                            Some(stamp) => format!("{stamp} · {note}"),
+                                            None => note.clone(),
+                                        })
                                     } else if self.mdns_scanned {
                                         // 数字按过滤后的列表算：连上的设备不再占一行，
                                         // 这里跟着变 0，不会和标题里的条数打架。
-                                        ui.text(format!("发现 {} 台", mdns.len()))
+                                        let found = mdns.len();
+                                        Some(match &stamp {
+                                            Some(stamp) => format!("{stamp} · 发现 {found} 台"),
+                                            None => format!("发现 {found} 台"),
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(status) = status {
+                                        ui.text(status)
                                             .text_sm()
-                                            .text_color(theme.muted_foreground);
+                                            .text_color(theme.muted_foreground)
+                                            .truncate();
                                     }
                                     if self.mdns_issue.is_some()
                                         && ui
@@ -4553,6 +4574,47 @@ fn last_seen_text(ms: i64) -> String {
     }
 }
 
+/// 当前本地时钟 `HH:MM:SS`。只取时分秒：程序长期不关，跨天也不影响判断「新不新」。
+///
+/// 为了一个时间戳不值得引 `chrono`，直接问 Win32；项目里其它模块也是就地声明 extern。
+fn clock_hms() -> String {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(time: *mut SystemTime);
+    }
+
+    let mut time = SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    // SAFETY: GetLocalTime 只往这一个栈上结构体里写，不保留指针。
+    unsafe { GetLocalTime(&mut time) };
+    hms_text(time.hour, time.minute, time.second)
+}
+
+/// 补零成固定宽度：`9:05:03` 写成 `09:05:03`。抽出来才测得了（Win32 调用本身没法断言）。
+fn hms_text(hour: u16, minute: u16, second: u16) -> String {
+    format!("{hour:02}:{minute:02}:{second:02}")
+}
+
 /// 内置的常用命令（来自 assets/command_examples.json，和 Flutter 版同一份文件）。
 fn command_examples() -> &'static Vec<Example> {
     static EXAMPLES: OnceLock<Vec<Example>> = OnceLock::new();
@@ -4736,6 +4798,14 @@ fn out_text(out: &Out) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 标题右侧的刷新时间要固定宽度，个位数不补零会看着跳来跳去。
+    #[test]
+    fn clock_text_pads_to_column_width() {
+        assert_eq!(hms_text(9, 5, 3), "09:05:03");
+        assert_eq!(hms_text(14, 5, 32), "14:05:32");
+        assert_eq!(hms_text(23, 59, 59), "23:59:59");
+    }
 
     /// 连败两次才退到 5 分钟：单次失败多半是偶发（手机刚好在断开重连）。
     #[test]

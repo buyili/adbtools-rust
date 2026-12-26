@@ -67,6 +67,7 @@
 | 断开 | 红色断链按钮，`adb disconnect <serial>`；只对网络设备显示，历史 / mDNS 行不显示；掉线（offline）的无线设备仍保留，先断开再重连是常规操作 | `app::disconnect_device` |
 | 历史设备 | 连上过的设备落盘，列表里一行一个：`Connect` 重连、`↗` 把 IP 与端口填回顶部两个框（光标落 IP 末尾）、垃圾桶删除；标题下写明「历史记录只保存地址」 | `app::history_view`、`app::remove_history`、`app::split_host_port` |
 | mDNS 扫描 | `adb mdns services` 自动扫：正常 30 秒一次，连续失败两次退到 5 分钟一次，成功即复位；右上角按钮手动重扫，不受退避限制；扫描期间按钮置灰、标题右侧显示「扫描中…」 | `app::scan_mdns`、`app::scan_interval`、`adb::Adb::mdns` |
+| mDNS 刷新时间 | 标题右侧固定以「上次刷新时间」打头：成功 `14:05:32 · 发现 2 台`、失败 `14:05:32 · mDNS 不可用：…`、扫描中 `扫描中… · 上次 14:05:30`；时间在结果回包时记一次（成功失败都记），取本地时钟 `HH:MM:SS`（`kernel32!GetLocalTime`，不引时间库） | `app::mdns_refreshed_at`、`app::clock_hms`、`app::left_pane` |
 | mDNS 解析 | 先按 TAB 切三列；切不出来退空白切分并跳过 `(2)` 序号。带 `(2)` 后缀的行常常正是新端口，不能整行丢 | `adb::parse_mdns_line` |
 | mDNS 过滤 | 已连上的设备不再占一行（按 host 或实例名比对），条数随之变 0，空态提示改成「发现的设备都已经连接」 | `app::mdns_view`、`app::mdns_already_connected` |
 | mDNS 失败态 | 手动刷新失败保留上次结果，自动扫描失败清空列表；成功时清掉诊断与失败计数 | `app::scan_mdns`、`app::left_pane` |
