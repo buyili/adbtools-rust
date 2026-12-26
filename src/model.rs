@@ -96,12 +96,10 @@ impl Device {
         let model = meaningful(&self.model);
 
         match market {
-            Some(market) if Some(market) != model || brand.is_some() => {
-                Some(match brand {
-                    Some(brand) => format!("{brand} {market}"),
-                    None => market.to_string(),
-                })
-            }
+            Some(market) if Some(market) != model || brand.is_some() => Some(match brand {
+                Some(brand) => format!("{brand} {market}"),
+                None => market.to_string(),
+            }),
             _ => match model {
                 Some(model) => Some(match brand {
                     Some(brand) => format!("{brand} {model}"),
@@ -124,7 +122,9 @@ impl Device {
 
 fn meaningful(value: &str) -> Option<&str> {
     let value = value.trim();
-    if value.is_empty() || value.eq_ignore_ascii_case("unknown") || value.eq_ignore_ascii_case("null")
+    if value.is_empty()
+        || value.eq_ignore_ascii_case("unknown")
+        || value.eq_ignore_ascii_case("null")
     {
         None
     } else {

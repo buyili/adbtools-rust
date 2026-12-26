@@ -53,7 +53,9 @@ fn random_text(len: usize, alphabet: &[u8]) -> String {
         .unwrap_or(0);
     let mut state = nanos
         ^ (std::process::id() as u64).rotate_left(17)
-        ^ COUNTER.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        ^ COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
     if state == 0 {
         state = 0x2545_F491_4F6C_DD1D;
     }
@@ -109,7 +111,9 @@ mod tests {
     fn payload_follows_the_wifi_qr_format() {
         let ticket = Ticket::new();
         assert!(ticket.payload.starts_with("WIFI:T:ADB;S:studio-"));
-        assert!(ticket.payload.contains(&format!(";P:{};;", ticket.password)));
+        assert!(ticket
+            .payload
+            .contains(&format!(";P:{};;", ticket.password)));
         assert!(ticket.payload.contains(&format!("S:{};", ticket.service)));
         // 分号、冒号是字段分隔符，凭据里不能出现。
         assert!(!ticket.service.contains(';') && !ticket.password.contains(';'));

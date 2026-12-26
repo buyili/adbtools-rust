@@ -533,10 +533,7 @@ settings get secure android_id";
     }
 
     pub fn clear_alias(&self, serial: &str) -> bool {
-        let out = self.shell(
-            serial,
-            "settings delete global adb_tools_device_name",
-        );
+        let out = self.shell(serial, "settings delete global adb_tools_device_name");
         !out.failed()
     }
 }
@@ -861,7 +858,11 @@ fn probe_server(adb: &Adb) -> (ServerProbe, Option<u16>, Option<String>) {
 /// `None`，界面保持原来的样子，不因为这次反查多出错误提示。
 #[cfg(windows)]
 fn server_exe_from_port(port: u16) -> Option<String> {
-    let table = run_capture("netstat.exe", &["-ano", "-p", "TCP"], Duration::from_secs(3))?;
+    let table = run_capture(
+        "netstat.exe",
+        &["-ano", "-p", "TCP"],
+        Duration::from_secs(3),
+    )?;
     let pid = parse_listener_pid(&table, port)?;
     let out = run_capture(
         "powershell.exe",
@@ -956,7 +957,10 @@ fn server_target() -> (Option<u16>, Option<String>) {
     )
 }
 
-fn server_target_from(socket: Option<String>, port: Option<String>) -> (Option<u16>, Option<String>) {
+fn server_target_from(
+    socket: Option<String>,
+    port: Option<String>,
+) -> (Option<u16>, Option<String>) {
     if let Some(socket) = socket
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty())
@@ -1001,7 +1005,6 @@ pub fn port_reachable(address: &str, timeout: Duration) -> bool {
 }
 
 pub struct PairOutcome {
-
     pub ok: bool,
     pub message: String,
     pub serial: Option<String>,
@@ -1020,11 +1023,7 @@ fn ipv4_from_addr_output(text: &str) -> Option<String> {
         if ip.is_empty() || ip.starts_with("127.") {
             continue;
         }
-        if ip.split('.').count() != 4
-            || !ip
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '.')
-        {
+        if ip.split('.').count() != 4 || !ip.chars().all(|c| c.is_ascii_digit() || c == '.') {
             continue;
         }
         return Some(ip.to_string());
@@ -1130,7 +1129,9 @@ impl MdnsIssue {
             Self::BonjourMissing => "系统里没有 Bonjour 服务，adb 的 mDNS 发现无法工作".to_string(),
             Self::BonjourStopped => "Bonjour 服务已停用，adb 的 mDNS 发现无法工作".to_string(),
             Self::DisabledByEnv => "adb 的 mDNS 被环境变量 ADB_MDNS=0 关闭了".to_string(),
-            Self::ObsoleteBackend => "adb 还在用旧的 Bonjour mDNS 后端，建议升级随包的 platform-tools".to_string(),
+            Self::ObsoleteBackend => {
+                "adb 还在用旧的 Bonjour mDNS 后端，建议升级随包的 platform-tools".to_string()
+            }
             Self::Timeout => "adb 的 mDNS 无响应（后端卡住，等不到结果）".to_string(),
             Self::Other(text) => text.clone(),
         }
@@ -1140,7 +1141,10 @@ impl MdnsIssue {
     pub fn needs_system_fix(&self) -> bool {
         matches!(
             self,
-            Self::BonjourMissing | Self::BonjourStopped | Self::DisabledByEnv | Self::ObsoleteBackend
+            Self::BonjourMissing
+                | Self::BonjourStopped
+                | Self::DisabledByEnv
+                | Self::ObsoleteBackend
         )
     }
 }
@@ -1402,7 +1406,9 @@ fn parse_mdns_line(line: &str) -> Option<MdnsService> {
     let (instance, kind, address) = if tabbed.len() >= 3 {
         (tabbed[0], tabbed[1], tabbed[2])
     } else {
-        let mut parts = line.split_whitespace().filter(|token| !is_dup_suffix(token));
+        let mut parts = line
+            .split_whitespace()
+            .filter(|token| !is_dup_suffix(token));
         (parts.next()?, parts.next()?, parts.next()?)
     };
     if !address.contains(':') {
@@ -1486,7 +1492,9 @@ fn decode_alias(raw: &str) -> Option<String> {
     }
     if let Some(encoded) = raw.strip_prefix("b64:") {
         let bytes = base64_decode(encoded)?;
-        return String::from_utf8(bytes).ok().filter(|s| !s.trim().is_empty());
+        return String::from_utf8(bytes)
+            .ok()
+            .filter(|s| !s.trim().is_empty());
     }
     Some(raw.to_string())
 }
@@ -1580,7 +1588,12 @@ mod failed_tests {
 
     #[test]
     fn explicit_error_prefix_fails() {
-        assert!(out("", "adb: error: device '192.168.1.112:5555' not found", true).failed());
+        assert!(out(
+            "",
+            "adb: error: device '192.168.1.112:5555' not found",
+            true
+        )
+        .failed());
         assert!(out("error: closed", "", true).failed());
         assert!(out("  ERROR: something broke", "", true).failed());
     }
@@ -1602,7 +1615,10 @@ mod wifi_tests {
                     \x20   link/ether 8c:aa:b5:00:11:22 brd ff:ff:ff:ff:ff:ff\n\
                     \x20   inet 192.168.1.116/24 brd 192.168.1.255 scope global wlan0\n\
                     \x20   inet6 fe80::1234:5678:9abc:def0/64 scope link\n";
-        assert_eq!(ipv4_from_addr_output(text).as_deref(), Some("192.168.1.116"));
+        assert_eq!(
+            ipv4_from_addr_output(text).as_deref(),
+            Some("192.168.1.116")
+        );
     }
 
     /// 只有 IPv6（`inet6`）时不认；回环也跳过，别把 127.0.0.1 当设备地址。
@@ -1658,8 +1674,12 @@ mod wifi_tests {
         assert!(!connect_succeeded(
             "failed to connect to '192.168.1.116:5555': Connection refused"
         ));
-        assert!(!connect_succeeded("cannot connect to 192.168.1.116:5555: No route"));
-        assert!(!connect_succeeded("unable to connect to 192.168.1.116:5555"));
+        assert!(!connect_succeeded(
+            "cannot connect to 192.168.1.116:5555: No route"
+        ));
+        assert!(!connect_succeeded(
+            "unable to connect to 192.168.1.116:5555"
+        ));
     }
 }
 
@@ -1688,7 +1708,11 @@ mod transient_tests {
     /// 设备不在、参数错这类不是瞬时故障，重试只会白等一次。
     #[test]
     fn device_not_found_is_not_transient() {
-        let out = out("", "adb: error: device '192.168.1.112:5555' not found", false);
+        let out = out(
+            "",
+            "adb: error: device '192.168.1.112:5555' not found",
+            false,
+        );
         assert!(!is_transient(&out));
     }
 
@@ -1829,8 +1853,14 @@ mod device_tests {
     /// 只去掉 adb 那种 ` (数字)` 序号，名字里正常带括号的不能被切。
     #[test]
     fn strips_dup_suffix_only_for_numbered_names() {
-        assert_eq!(strip_dup_suffix("adb-bb0c022c-Pj0nX2 (2)"), "adb-bb0c022c-Pj0nX2");
-        assert_eq!(strip_dup_suffix("adb-bb0c022c-Pj0nX2"), "adb-bb0c022c-Pj0nX2");
+        assert_eq!(
+            strip_dup_suffix("adb-bb0c022c-Pj0nX2 (2)"),
+            "adb-bb0c022c-Pj0nX2"
+        );
+        assert_eq!(
+            strip_dup_suffix("adb-bb0c022c-Pj0nX2"),
+            "adb-bb0c022c-Pj0nX2"
+        );
         assert_eq!(strip_dup_suffix("adb-x (two)"), "adb-x (two)");
     }
 
@@ -2081,11 +2111,19 @@ mod mdns_diag_tests {
             ..Default::default()
         };
         assert_eq!(
-            classify_mdns_issue("adb mdns services 无响应（超时 6 秒）", &status, BonjourState::Stopped),
+            classify_mdns_issue(
+                "adb mdns services 无响应（超时 6 秒）",
+                &status,
+                BonjourState::Stopped
+            ),
             MdnsIssue::Timeout
         );
         assert_eq!(
-            classify_mdns_issue("failed to connect to mdns daemon", &status, BonjourState::Stopped),
+            classify_mdns_issue(
+                "failed to connect to mdns daemon",
+                &status,
+                BonjourState::Stopped
+            ),
             MdnsIssue::Timeout
         );
     }
@@ -2162,13 +2200,22 @@ mod candidate_tests {
     #[test]
     fn merges_same_file_from_multiple_sources() {
         let merged = merge_candidates(vec![
-            ("C:\\sdk\\platform-tools\\adb.exe".to_string(), "随包".to_string()),
+            (
+                "C:\\sdk\\platform-tools\\adb.exe".to_string(),
+                "随包".to_string(),
+            ),
             ("C:\\other\\adb.exe".to_string(), "PATH".to_string()),
-            ("c:\\SDK\\platform-tools\\ADB.EXE".to_string(), "PATH".to_string()),
+            (
+                "c:\\SDK\\platform-tools\\ADB.EXE".to_string(),
+                "PATH".to_string(),
+            ),
             ("C:\\other\\adb.exe".to_string(), "手动指定".to_string()),
         ]);
         assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0].origins, vec!["随包".to_string(), "PATH".to_string()]);
+        assert_eq!(
+            merged[0].origins,
+            vec!["随包".to_string(), "PATH".to_string()]
+        );
         assert_eq!(
             merged[1].origins,
             vec!["PATH".to_string(), "手动指定".to_string()]
@@ -2229,7 +2276,13 @@ mod candidate_tests {
   TCP    127.0.0.1:5000         0.0.0.0:0              LISTENING       777\r\n";
         assert_eq!(parse_listener_pid(table, 5037), Some(12345));
         // 只认监听项：连接态那行不能拿去当答案。
-        assert_eq!(parse_listener_pid("  TCP    127.0.0.1:5037    127.0.0.1:51234    ESTABLISHED    12345", 5037), None);
+        assert_eq!(
+            parse_listener_pid(
+                "  TCP    127.0.0.1:5037    127.0.0.1:51234    ESTABLISHED    12345",
+                5037
+            ),
+            None
+        );
         assert_eq!(parse_listener_pid(table, 5039), None);
         assert_eq!(parse_listener_pid("", 5037), None);
     }
@@ -2300,7 +2353,10 @@ mod live_env_tests {
         );
         match &report.server {
             ServerProbe::Running(status) => {
-                assert!(status.version.is_some(), "server 版本没解析出来：{status:?}");
+                assert!(
+                    status.version.is_some(),
+                    "server 版本没解析出来：{status:?}"
+                );
                 // server 报的 exe 一定要能在候选里找到（找不到 path 字段的是老 server，跳过）。
                 if let Some(exe) = &status.executable {
                     let hit = report
@@ -2318,7 +2374,10 @@ mod live_env_tests {
                         );
                     }
                 }
-                println!("候选：{versions:?}\nserver：{status:?}\n端点：{}", report.endpoint_label());
+                println!(
+                    "候选：{versions:?}\nserver：{status:?}\n端点：{}",
+                    report.endpoint_label()
+                );
             }
             other => println!("候选：{versions:?}\nserver 没在跑：{other:?}"),
         }
@@ -2332,15 +2391,24 @@ mod server_target_tests {
     #[test]
     fn defaults_to_5037() {
         assert_eq!(server_target_from(None, None), (Some(5037), None));
-        assert_eq!(server_target_from(None, Some("5038".to_string())), (Some(5038), None));
+        assert_eq!(
+            server_target_from(None, Some("5038".to_string())),
+            (Some(5038), None)
+        );
         // 坏值退回默认端口，不要因此不做预检。
-        assert_eq!(server_target_from(None, Some("abc".to_string())), (Some(5037), None));
+        assert_eq!(
+            server_target_from(None, Some("abc".to_string())),
+            (Some(5037), None)
+        );
     }
 
     /// `tcp:` 形式的 socket 能拆出端口；文件 socket 不做 TCP 预检，交给 adb 判断。
     #[test]
     fn socket_wins_over_port() {
-        let (port, socket) = server_target_from(Some("tcp:127.0.0.1:5039".to_string()), Some("5038".to_string()));
+        let (port, socket) = server_target_from(
+            Some("tcp:127.0.0.1:5039".to_string()),
+            Some("5038".to_string()),
+        );
         assert_eq!(port, Some(5039));
         assert_eq!(socket.as_deref(), Some("tcp:127.0.0.1:5039"));
 
@@ -2349,4 +2417,3 @@ mod server_target_tests {
         assert_eq!(socket.as_deref(), Some("C:\\temp\\adb.sock"));
     }
 }
-

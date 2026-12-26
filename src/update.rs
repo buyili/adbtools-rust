@@ -79,7 +79,12 @@ pub fn check() -> Result<Release, String> {
         403 => return Err("GitHub 拒绝了请求（可能触发了频率限制，过一会儿再试）".into()),
         404 => return Err("仓库或 Release 不存在".into()),
         0 => {
-            let first = stderr.lines().next().unwrap_or("网络不可用").trim().to_string();
+            let first = stderr
+                .lines()
+                .next()
+                .unwrap_or("网络不可用")
+                .trim()
+                .to_string();
             return Err(format!("连不上 GitHub：{first}"));
         }
         other => return Err(format!("GitHub 返回 HTTP {other}")),
@@ -99,7 +104,11 @@ fn release_of(json: &Json) -> Result<Release, String> {
     if version.is_empty() {
         return Err("Release 的 tag 是空的".into());
     }
-    let page = json.get("html_url").and_then(Json::as_str).unwrap_or_default().to_string();
+    let page = json
+        .get("html_url")
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_string();
     let published: String = json
         .get("published_at")
         .and_then(Json::as_str)
@@ -107,7 +116,12 @@ fn release_of(json: &Json) -> Result<Release, String> {
         .chars()
         .take(10)
         .collect();
-    let notes = json.get("body").and_then(Json::as_str).unwrap_or_default().trim().to_string();
+    let notes = json
+        .get("body")
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
 
     let mut setup = None;
     let assets = json.get("assets").and_then(Json::as_array).unwrap_or(&[]);
@@ -303,7 +317,12 @@ pub fn download(
                     return Err("已取消".into());
                 }
                 if !status.success() {
-                    let first = stderr.lines().next().unwrap_or("curl 提前退出").trim().to_string();
+                    let first = stderr
+                        .lines()
+                        .next()
+                        .unwrap_or("curl 提前退出")
+                        .trim()
+                        .to_string();
                     let _ = fs::remove_file(&dest);
                     return Err(format!("下载中断：{first}"));
                 }
@@ -322,7 +341,9 @@ pub fn download(
         let actual = sha256_of(&dest)?;
         if !actual.eq_ignore_ascii_case(expected) {
             let _ = fs::remove_file(&dest);
-            return Err(format!("校验不一致（期望 {expected}，实际 {actual}），已删除"));
+            return Err(format!(
+                "校验不一致（期望 {expected}，实际 {actual}），已删除"
+            ));
         }
     }
     progress(size);
@@ -357,7 +378,9 @@ fn spawn_curl(url: &str, dest: &Path) -> Result<Child, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     hide_console(&mut command);
-    command.spawn().map_err(|err| format!("启动 curl 失败：{err}"))
+    command
+        .spawn()
+        .map_err(|err| format!("启动 curl 失败：{err}"))
 }
 
 fn read_stderr(child: &mut Child) -> String {
@@ -373,7 +396,11 @@ fn read_stderr(child: &mut Child) -> String {
 /// 不依赖它那句本地化的提示文字。
 pub fn sha256_of(path: &Path) -> Result<String, String> {
     let mut command = Command::new("certutil");
-    command.args(["-hashfile"]).arg(path).arg("SHA256").stdin(Stdio::null());
+    command
+        .args(["-hashfile"])
+        .arg(path)
+        .arg("SHA256")
+        .stdin(Stdio::null());
     hide_console(&mut command);
     let output = command
         .output()
@@ -550,7 +577,10 @@ pub enum Json {
 impl Json {
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
-            Json::Obj(fields) => fields.iter().find(|(name, _)| name == key).map(|(_, value)| value),
+            Json::Obj(fields) => fields
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
             _ => None,
         }
     }
@@ -720,9 +750,8 @@ impl<'a> JsonParser<'a> {
                                     let (second, len2) = self.hex4_at(2)?;
                                     if (0xDC00..0xE000).contains(&second) {
                                         self.pos += len2 + 2;
-                                        let code = 0x1_0000
-                                            + ((first - 0xD800) << 10)
-                                            + (second - 0xDC00);
+                                        let code =
+                                            0x1_0000 + ((first - 0xD800) << 10) + (second - 0xDC00);
                                         char::from_u32(code).unwrap_or('\u{fffd}')
                                     } else {
                                         '\u{fffd}'
@@ -757,7 +786,8 @@ impl<'a> JsonParser<'a> {
         if digits.chars().count() < 4 {
             return Err("\\u 后面的十六进制不完整".into());
         }
-        let value = u32::from_str_radix(&digits, 16).map_err(|_| "\\u 后面的不是十六进制".to_string())?;
+        let value =
+            u32::from_str_radix(&digits, 16).map_err(|_| "\\u 后面的不是十六进制".to_string())?;
         Ok((value, digits.len()))
     }
 
@@ -872,6 +902,10 @@ mod tests {
             }
         })
         .expect("下载或校验失败");
-        println!("saved={} bytes={}", path.display(), fs::metadata(&path).unwrap().len());
+        println!(
+            "saved={} bytes={}",
+            path.display(),
+            fs::metadata(&path).unwrap().len()
+        );
     }
 }

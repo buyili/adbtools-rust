@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::model::{now_ms, Config, Device, DevState, MDNS_INTERVAL_MAX, MDNS_INTERVAL_MIN, MDNS_INTERVAL_DEFAULT, Origin, ScrcpyOptions, ThemeMode};
+use crate::model::{
+    now_ms, Config, DevState, Device, Origin, ScrcpyOptions, ThemeMode, MDNS_INTERVAL_DEFAULT,
+    MDNS_INTERVAL_MAX, MDNS_INTERVAL_MIN,
+};
 
 const FILE_NAME: &str = "settings.ini";
 
@@ -64,7 +67,10 @@ fn serialize(config: &Config) -> String {
     if config.update_check_ms > 0 {
         out.push_str(&format!("update.lastCheck={}\n", config.update_check_ms));
     }
-    out.push_str(&format!("mdns.intervalSecs={}\n", config.mdns_interval_secs));
+    out.push_str(&format!(
+        "mdns.intervalSecs={}\n",
+        config.mdns_interval_secs
+    ));
     if !config.adb_path.trim().is_empty() {
         out.push_str(&format!("tool.adb={}\n", escape(&config.adb_path)));
     }

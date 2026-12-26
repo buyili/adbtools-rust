@@ -6,8 +6,8 @@ mod adb;
 mod app;
 mod autocomplete;
 mod instance;
-mod qr;
 mod model;
+mod qr;
 mod scrcpy;
 mod shell_menu;
 mod store;
@@ -27,8 +27,8 @@ fn app_icon() -> Option<Bitmap> {
 /// 原生标题栏不归 cpui 管，深色主题下单独告诉 DWM，否则深色界面配亮色标题栏。
 #[cfg(windows)]
 mod titlebar {
-    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
 
     static DARK: AtomicBool = AtomicBool::new(false);
 
@@ -46,7 +46,9 @@ mod titlebar {
 
     /// 找本进程的窗口（标题见 `app::window_title`），等它建好再设置。
     fn find_window() -> Option<isize> {
-        let mut title = crate::app::window_title().encode_utf16().collect::<Vec<u16>>();
+        let mut title = crate::app::window_title()
+            .encode_utf16()
+            .collect::<Vec<u16>>();
         title.push(0);
         let mut waited = 0;
         while waited < 5000 {
@@ -103,7 +105,9 @@ mod titlebar {
     /// 把窗口从最小化/后台拉回前台。从右键菜单又打开一个文件时用。
     pub fn bring_to_front() {
         std::thread::spawn(|| {
-            let mut title = crate::app::window_title().encode_utf16().collect::<Vec<u16>>();
+            let mut title = crate::app::window_title()
+                .encode_utf16()
+                .collect::<Vec<u16>>();
             title.push(0);
             let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
             if hwnd != 0 {

@@ -182,7 +182,10 @@ pub fn suggest(text: &str, packages: &[String]) -> Vec<Suggestion> {
 
     let mut out = match context.kind {
         Kind::Command => filter(
-            data().commands.iter().map(|c| (c.text.as_str(), c.desc.as_str())),
+            data()
+                .commands
+                .iter()
+                .map(|c| (c.text.as_str(), c.desc.as_str())),
             &needle,
             Kind::Command,
             Match::Contains,
@@ -382,7 +385,8 @@ fn read_value(bytes: &[char], at: &mut usize) -> Option<Value> {
     }
 }
 
-fn read_string(bytes: &[char], at: &mut usize) -> Option<String> {    if bytes.get(*at) != Some(&'"') {
+fn read_string(bytes: &[char], at: &mut usize) -> Option<String> {
+    if bytes.get(*at) != Some(&'"') {
         return None;
     }
     *at += 1;
@@ -431,9 +435,21 @@ mod tests {
     #[test]
     fn reads_the_whole_dataset() {
         let data = data();
-        assert!(data.commands.len() > 180, "commands = {}", data.commands.len());
-        assert!(data.adb_commands.len() > 10, "adb = {}", data.adb_commands.len());
-        assert!(data.permissions.len() > 40, "perms = {}", data.permissions.len());
+        assert!(
+            data.commands.len() > 180,
+            "commands = {}",
+            data.commands.len()
+        );
+        assert!(
+            data.adb_commands.len() > 10,
+            "adb = {}",
+            data.adb_commands.len()
+        );
+        assert!(
+            data.permissions.len() > 40,
+            "perms = {}",
+            data.permissions.len()
+        );
         let pm = data
             .commands
             .iter()
@@ -462,10 +478,16 @@ mod tests {
         let packages = pick(&list, "pm list packages");
         assert_eq!(apply("pm list", packages), "pm list packages");
         // adb shell 里的补全要保留前缀
-        assert_eq!(apply("adb shell pm list", packages), "adb shell pm list packages");
+        assert_eq!(
+            apply("adb shell pm list", packages),
+            "adb shell pm list packages"
+        );
 
         // 包名只替换最后一个词
-        let apps = vec!["com.tencent.mm".to_string(), "com.android.settings".to_string()];
+        let apps = vec![
+            "com.tencent.mm".to_string(),
+            "com.android.settings".to_string(),
+        ];
         let list = suggest("pm enable com.ten", &apps);
         let app = pick(&list, "com.tencent.mm");
         assert_eq!(apply("pm enable com.ten", app), "pm enable com.tencent.mm");
@@ -481,4 +503,3 @@ mod tests {
         assert!(suggest("   ", &[]).is_empty());
     }
 }
-

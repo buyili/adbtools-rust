@@ -62,9 +62,15 @@ enum Msg {
         alive: bool,
     },
     /// 重启 adb server 的结果（只有用户点「重启 adb server」才会有）。
-    ServerRestarted { ok: bool, text: String },
+    ServerRestarted {
+        ok: bool,
+        text: String,
+    },
     /// adb 环境检测的结果（打开「环境」对话框或点「重新检测」时回包）。
-    AdbEnv { tag: u64, report: Box<adb::EnvReport> },
+    AdbEnv {
+        tag: u64,
+        report: Box<adb::EnvReport>,
+    },
     Packages {
         serial: String,
         list: Vec<String>,
@@ -106,14 +112,20 @@ enum Msg {
     /// 查更新的结果：Ok 是 Release 信息，Err 是能直接显示的一句话。
     UpdateChecked(Result<update::Release, String>),
     /// 安装包的下载进度（已下载字节数）；`tag` 用来丢掉被取消/过期的那次下载的回包。
-    UpdateProgress { tag: u64, done: u64 },
+    UpdateProgress {
+        tag: u64,
+        done: u64,
+    },
     /// 下载结束：成功给（文件路径, 版本号）。
     UpdateDownloaded {
         tag: u64,
         result: Result<(PathBuf, String), String>,
     },
     /// 安装向导的启动结果。放在后台线程里做，是因为 UAC 弹窗期间 ShellExecute 会一直阻塞。
-    UpdateLaunched { version: String, result: Result<(), String> },
+    UpdateLaunched {
+        version: String,
+        result: Result<(), String>,
+    },
 }
 
 /// 自动检查更新的间隔：一天一次，启动太频繁也不会一直打 GitHub 的接口。
@@ -130,7 +142,9 @@ enum UpdateState {
     Idle,
     Checking,
     /// 已经是最新版本；带上远端版本号，方便显示「已是最新 v1.0.2」。
-    Latest { version: String },
+    Latest {
+        version: String,
+    },
     /// 有新版本可用。
     Available(Box<update::Release>),
     /// 正在下安装包；带上 Release 是为了「取消」能原地退回 Available。
@@ -140,7 +154,10 @@ enum UpdateState {
         total: u64,
     },
     /// 安装包下载并校验完，等用户点安装。
-    Ready { path: PathBuf, version: String },
+    Ready {
+        path: PathBuf,
+        version: String,
+    },
     Failed(String),
 }
 
@@ -361,7 +378,10 @@ impl AdbTools {
             mdns_alive: HashMap::new(),
             mdns_probe_tag: 0,
             tasks: Vec::new(),
-            files: initial_files.into_iter().filter(|path| path.is_file()).collect(),
+            files: initial_files
+                .into_iter()
+                .filter(|path| path.is_file())
+                .collect(),
             tx,
             rx,
             waker: None,
@@ -523,10 +543,7 @@ impl AdbTools {
             }
         }
         // 配对成功后让结果在对话框里停一下，然后自动收起。
-        if self
-            .qr_close_at
-            .is_some_and(|at| Instant::now() >= at)
-        {
+        if self.qr_close_at.is_some_and(|at| Instant::now() >= at) {
             self.qr_close_at = None;
             let text = self.qr_toast.take();
             self.cancel_qr();
@@ -545,10 +562,7 @@ impl AdbTools {
             self.cancel_qr();
         }
         // 淡出动画走完了，把留着的画面也清掉。
-        if self
-            .qr_view_until
-            .is_some_and(|at| Instant::now() >= at)
-        {
+        if self.qr_view_until.is_some_and(|at| Instant::now() >= at) {
             self.qr_view_until = None;
             self.qr_view = None;
         }
@@ -644,7 +658,8 @@ impl AdbTools {
         self.scanning = true;
         // 下一次自动扫描按当前失败次数算：连败两次之后退到 5 分钟，
         // 免得在「后端已经挂了」的环境里按正常间隔反复白卡 6 秒。手动刷新不受影响。
-        self.mdns_next_scan = Instant::now() + scan_interval(self.mdns_fail_streak, self.cfg.mdns_interval_secs);
+        self.mdns_next_scan =
+            Instant::now() + scan_interval(self.mdns_fail_streak, self.cfg.mdns_interval_secs);
         let adb = self.adb.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
@@ -720,14 +735,20 @@ impl AdbTools {
             if key.is_empty() {
                 report.active_entry()
             } else {
-                report.candidates.iter().find(|candidate| candidate.path == key)
+                report
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.path == key)
             }
         });
         let version = entry.and_then(|entry| entry.version.as_ref().ok()).cloned();
-        let server_version = self.env_report.as_ref().and_then(|report| match &report.server {
-            adb::ServerProbe::Running(status) => status.version.clone(),
-            _ => None,
-        });
+        let server_version = self
+            .env_report
+            .as_ref()
+            .and_then(|report| match &report.server {
+                adb::ServerProbe::Running(status) => status.version.clone(),
+                _ => None,
+            });
 
         self.cfg.adb_path = key.to_string();
         store::save(&self.cfg);
@@ -781,7 +802,11 @@ impl AdbTools {
     fn finish_task(&mut self, id: u64, output: String, ok: bool) {
         if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
             task.output = output;
-            task.status = if ok { TaskStatus::Ok } else { TaskStatus::Failed };
+            task.status = if ok {
+                TaskStatus::Ok
+            } else {
+                TaskStatus::Failed
+            };
         }
     }
 
@@ -817,7 +842,11 @@ impl AdbTools {
     fn pump(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Devices { devices, raw, stalled } => {
+                Msg::Devices {
+                    devices,
+                    raw,
+                    stalled,
+                } => {
                     self.refreshing = false;
                     if stalled {
                         // 卡住时保留上一次的设备列表：这轮结果不可信，清空反而像「设备全掉了」。
@@ -869,7 +898,8 @@ impl AdbTools {
                             self.mdns_diag = None;
                             self.mdns_fail_streak = 0;
                             // 恢复正常后自动扫描也要从「5 分钟」回到配置的正常间隔，别一直慢着。
-                            self.mdns_next_scan = Instant::now() + scan_interval(0, self.cfg.mdns_interval_secs);
+                            self.mdns_next_scan =
+                                Instant::now() + scan_interval(0, self.cfg.mdns_interval_secs);
                             self.mdns_scanned = true;
                             self.mdns = list;
                             // 条目的存活状态跟着新列表重来：先清空再并发探一遍，探完之前
@@ -902,7 +932,11 @@ impl AdbTools {
                                 .as_ref()
                                 .map(|diag| diag.issue.summary())
                                 .unwrap_or_else(|| {
-                                    err.lines().next().unwrap_or("mDNS 不可用").trim().to_string()
+                                    err.lines()
+                                        .next()
+                                        .unwrap_or("mDNS 不可用")
+                                        .trim()
+                                        .to_string()
                                 });
                             self.mdns_note = Some(format!("mDNS 不可用：{summary}"));
                             self.mdns_issue = diagnosis.as_ref().map(|diag| diag.issue.clone());
@@ -963,7 +997,10 @@ impl AdbTools {
                         Ok(release) if update::is_newer(&release.version, VERSION) => {
                             let version = release.version.clone();
                             self.update = UpdateState::Available(Box::new(release));
-                            self.notice(format!("发现新版本 v{version}，点顶栏或 About 更新"), false);
+                            self.notice(
+                                format!("发现新版本 v{version}，点顶栏或 About 更新"),
+                                false,
+                            );
                         }
                         Ok(release) => {
                             self.update = UpdateState::Latest {
@@ -1007,10 +1044,7 @@ impl AdbTools {
                 }
                 Msg::UpdateLaunched { version, result } => match result {
                     Ok(()) => {
-                        self.notice(
-                            format!("v{version} 安装向导已启动，本程序即将退出"),
-                            false,
-                        );
+                        self.notice(format!("v{version} 安装向导已启动，本程序即将退出"), false);
                         self.quit_pending = true;
                     }
                     // UAC 被取消、安装包被删之类：留在界面上，让用户再点一次。
@@ -1023,8 +1057,7 @@ impl AdbTools {
                             let cmd = task.cmd.to_lowercase();
                             if cmd.starts_with("adb connect")
                                 || cmd.starts_with("adb disconnect")
-                                || cmd.starts_with("adb -s")
-                                    && cmd.contains(" tcpip")
+                                || cmd.starts_with("adb -s") && cmd.contains(" tcpip")
                             {
                                 self.refresh_due = true;
                             }
@@ -1076,7 +1109,11 @@ impl AdbTools {
                 }
                 Msg::Exit { id, ok } => {
                     if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
-                        task.status = if ok { TaskStatus::Ok } else { TaskStatus::Failed };
+                        task.status = if ok {
+                            TaskStatus::Ok
+                        } else {
+                            TaskStatus::Failed
+                        };
                     }
                 }
                 Msg::QrProgress { tag, status, done } => {
@@ -1119,7 +1156,12 @@ impl AdbTools {
             .collect();
 
         for device in &online {
-            if let Some(index) = self.cfg.history.iter().position(|saved| saved.is_same(device)) {
+            if let Some(index) = self
+                .cfg
+                .history
+                .iter()
+                .position(|saved| saved.is_same(device))
+            {
                 let saved = &mut self.cfg.history[index];
                 if saved.serial != device.serial
                     || saved.hardware_id != device.hardware_id
@@ -1389,7 +1431,9 @@ impl AdbTools {
         let mut jobs = Vec::new();
         for file in self.files.clone() {
             let name = file_name(&file);
-            let id = self.push_task(format!("adb -s {serial} push --sync {name} → /sdcard/ADBTools/"));
+            let id = self.push_task(format!(
+                "adb -s {serial} push --sync {name} → /sdcard/ADBTools/"
+            ));
             jobs.push((id, file.display().to_string()));
         }
         let adb = self.adb.clone();
@@ -1599,8 +1643,9 @@ impl AdbTools {
                     }
                     match &found {
                         Some(ip) => lines.push(format!("IP：{ip}")),
-                        None => lines
-                            .push("没有读到 wlan0 的 IP，确认手机和电脑在同一网络".to_string()),
+                        None => {
+                            lines.push("没有读到 wlan0 的 IP，确认手机和电脑在同一网络".to_string())
+                        }
                     }
                     found
                 }
@@ -1633,10 +1678,8 @@ impl AdbTools {
                 lines.push(format!("已切到 Wi-Fi：{address}"));
                 report_wifi(&tx, &waker, id, lines, Some(address), String::new());
             } else {
-                let reason = first_line(
-                    &last,
-                    format!("连不上 {address}，确认电脑和手机在同一网段"),
-                );
+                let reason =
+                    first_line(&last, format!("连不上 {address}，确认电脑和手机在同一网段"));
                 report_wifi(&tx, &waker, id, lines, None, reason);
             }
         });
@@ -1912,7 +1955,9 @@ impl AdbTools {
             None => (raw, ""),
         };
         let words = |text: &str| -> Vec<String> {
-            text.split_whitespace().map(|word| word.to_string()).collect()
+            text.split_whitespace()
+                .map(|word| word.to_string())
+                .collect()
         };
 
         let resolved = match first.to_lowercase().as_str() {
@@ -1954,7 +1999,9 @@ impl AdbTools {
             "scrcpy" => {
                 let extra = words(rest);
                 Resolved {
-                    display: format!("scrcpy -s {serial} {}", extra.join(" ")).trim_end().to_string(),
+                    display: format!("scrcpy -s {serial} {}", extra.join(" "))
+                        .trim_end()
+                        .to_string(),
                     action: CmdAction::Scrcpy(extra),
                 }
             }
@@ -2119,7 +2166,13 @@ impl AdbTools {
                 return;
             }
         }
-        self.run_action(rerun.action, display, rerun.serial, rerun.source, rerun.timeout);
+        self.run_action(
+            rerun.action,
+            display,
+            rerun.serial,
+            rerun.source,
+            rerun.timeout,
+        );
     }
 
     fn preview_text(&self) -> String {
@@ -2148,82 +2201,90 @@ impl AdbTools {
 
     fn header(&mut self, ui: &mut Ui<'_>) {
         let theme = ui.theme();
-        ui.row().w_fill().justify_between().items_center().children(|ui| {
-            ui.row().gap(8).items_center().children(|ui| {
-                ui.icon(IconName::Smartphone).text_color(theme.accent);
-                ui.heading("ADB Tools");
-                ui.text(format!("v{VERSION}"))
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-                if IS_DEBUG {
-                    // 两个版本同时开着时一眼看出是哪一个；Release 不加标记，界面保持原样。
-                    ui.container(
-                        Style::row()
-                            .px(6)
-                            .py(1)
-                            .rounded(theme.radius_sm)
-                            .border(1.0, theme.warning),
-                    )
-                    .children(|ui| {
-                        ui.text(BUILD_TAG)
-                            .text_sm()
-                            .font_bold()
-                            .text_color(theme.warning);
+        ui.row()
+            .w_fill()
+            .justify_between()
+            .items_center()
+            .children(|ui| {
+                ui.row().gap(8).items_center().children(|ui| {
+                    ui.icon(IconName::Smartphone).text_color(theme.accent);
+                    ui.heading("ADB Tools");
+                    ui.text(format!("v{VERSION}"))
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                    if IS_DEBUG {
+                        // 两个版本同时开着时一眼看出是哪一个；Release 不加标记，界面保持原样。
+                        ui.container(
+                            Style::row()
+                                .px(6)
+                                .py(1)
+                                .rounded(theme.radius_sm)
+                                .border(1.0, theme.warning),
+                        )
+                        .children(|ui| {
+                            ui.text(BUILD_TAG)
+                                .text_sm()
+                                .font_bold()
+                                .text_color(theme.warning);
+                        });
+                    }
+                    let online = self
+                        .connected
+                        .iter()
+                        .filter(|device| device.connected)
+                        .count();
+                    ui.text(format!("{online} 台在线"))
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                });
+                // 三块，两块之间一条竖线：更新徽标 ┆ 环境、右键菜单 ┆ About、退出。
+                ui.row().gap(8).items_center().children(|ui| {
+                    // 有新版本（或安装包已下好还没装）时在顶栏露一个入口：平时不占位置。
+                    if let Some((label, hint)) = self.update_badge() {
+                        if ui.button(label).outline().small().tooltip(hint).clicked() {
+                            ui.open_dialog("about");
+                        }
+                        header_divider(ui);
+                    }
+                    // 两个带状态的入口并成一组，组内贴紧，和右边的导航类入口分开。
+                    ui.row().gap(4).items_center().children(|ui| {
+                        self.env_chip(ui);
+                        self.shell_menu_chip(ui);
                     });
-                }
-                let online = self.connected.iter().filter(|device| device.connected).count();
-                ui.text(format!("{online} 台在线"))
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-            });
-            // 三块，两块之间一条竖线：更新徽标 ┆ 环境、右键菜单 ┆ About、退出。
-            ui.row().gap(8).items_center().children(|ui| {
-                // 有新版本（或安装包已下好还没装）时在顶栏露一个入口：平时不占位置。
-                if let Some((label, hint)) = self.update_badge() {
-                    if ui.button(label).outline().small().tooltip(hint).clicked() {
+                    header_divider(ui);
+                    if ui
+                        .button("设置")
+                        .icon(IconName::Settings)
+                        .ghost()
+                        .small()
+                        .tooltip("应用设置（mDNS 扫描间隔、关闭行为）")
+                        .clicked()
+                    {
+                        ui.open_dialog("settings");
+                    }
+                    if ui
+                        .button("About")
+                        .icon(IconName::Info)
+                        .ghost()
+                        .small()
+                        .clicked()
+                    {
                         ui.open_dialog("about");
                     }
-                    header_divider(ui);
-                }
-                // 两个带状态的入口并成一组，组内贴紧，和右边的导航类入口分开。
-                ui.row().gap(4).items_center().children(|ui| {
-                    self.env_chip(ui);
-                    self.shell_menu_chip(ui);
+                    // 退出只留图标：它不是日常操作，别和 About 抢注意力；tooltip 里说明关窗只是收进托盘。
+                    if ui
+                        .button("Exit")
+                        .icon(IconName::Power)
+                        .ghost()
+                        .small()
+                        .icon_only()
+                        .tooltip("退出 ADB Tools（关闭窗口只是收进托盘）")
+                        .clicked()
+                    {
+                        ui.open_dialog("exit");
+                    }
                 });
-                header_divider(ui);
-                if ui
-                    .button("设置")
-                    .icon(IconName::Settings)
-                    .ghost()
-                    .small()
-                    .tooltip("应用设置（mDNS 扫描间隔、关闭行为）")
-                    .clicked()
-                {
-                    ui.open_dialog("settings");
-                }
-                if ui
-                    .button("About")
-                    .icon(IconName::Info)
-                    .ghost()
-                    .small()
-                    .clicked()
-                {
-                    ui.open_dialog("about");
-                }
-                // 退出只留图标：它不是日常操作，别和 About 抢注意力；tooltip 里说明关窗只是收进托盘。
-                if ui
-                    .button("Exit")
-                    .icon(IconName::Power)
-                    .ghost()
-                    .small()
-                    .icon_only()
-                    .tooltip("退出 ADB Tools（关闭窗口只是收进托盘）")
-                    .clicked()
-                {
-                    ui.open_dialog("exit");
-                }
             });
-        });
         ui.separator();
     }
 
@@ -2234,10 +2295,9 @@ impl AdbTools {
                 format!("↑ v{}", release.version),
                 "发现新版本，点开 About 下载安装",
             )),
-            UpdateState::Ready { version, .. } => Some((
-                format!("↑ v{version}"),
-                "安装包已就绪，点开 About 安装",
-            )),
+            UpdateState::Ready { version, .. } => {
+                Some((format!("↑ v{version}"), "安装包已就绪，点开 About 安装"))
+            }
             _ => None,
         }
     }
@@ -2389,7 +2449,12 @@ impl AdbTools {
                         .mono()
                         .response(),
                 );
-                if ui.button("Connect").primary().icon(IconName::Link).clicked() {
+                if ui
+                    .button("Connect")
+                    .primary()
+                    .icon(IconName::Link)
+                    .clicked()
+                {
                     self.connect_from_input();
                 }
                 if ui
@@ -2421,24 +2486,31 @@ impl AdbTools {
                 .children(|ui| {
                     ui.scroll().fill().children(|ui| {
                         ui.column().w_fill().gap(2).children(|ui| {
-                            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                                ui.text(format!("Devices（{}）", online.len())).font_semibold();
-                                if ui
-                                    .button("")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Refresh)
-                                    .icon_only()
-                                    .tooltip("立即刷新")
-                                    .clicked()
-                                {
-                                    self.refresh(true);
-                                }
-                            });
+                            ui.row()
+                                .w_fill()
+                                .justify_between()
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(format!("Devices（{}）", online.len()))
+                                        .font_semibold();
+                                    if ui
+                                        .button("")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::Refresh)
+                                        .icon_only()
+                                        .tooltip("立即刷新")
+                                        .clicked()
+                                    {
+                                        self.refresh(true);
+                                    }
+                                });
                             if online.is_empty() {
-                                ui.text("没有发现设备。检查 USB 调试，或用上面的 Connect 连无线设备。")
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground);
+                                ui.text(
+                                    "没有发现设备。检查 USB 调试，或用上面的 Connect 连无线设备。",
+                                )
+                                .text_sm()
+                                .text_color(theme.muted_foreground);
                             }
                             for device in &online {
                                 self.device_row(ui, device);
@@ -2446,82 +2518,89 @@ impl AdbTools {
 
                             ui.separator();
                             // 局域网自动发现的设备单独一块，右上角刷新只影响这一块。
-                            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                                ui.text(format!("Local（mDNS）（{}）", mdns.len()))
-                                    .font_semibold();
-                                ui.row().gap(6).items_center().children(|ui| {
-                                    // 状态文字统一以「上次刷新时间」打头：这一行要
-                                    // truncate，放前面才不会被先截掉，也一眼看出列表多旧。
-                                    let stamp = self.mdns_refreshed_at.clone();
-                                    let status = if self.scanning {
-                                        Some(match &stamp {
-                                            Some(stamp) => format!("扫描中… · 上次 {stamp}"),
-                                            None => "扫描中…".to_string(),
-                                        })
-                                    } else if let Some(note) = &self.mdns_note {
-                                        Some(match &stamp {
-                                            Some(stamp) => format!("{stamp} · {note}"),
-                                            None => note.clone(),
-                                        })
-                                    } else if self.mdns_scanned {
-                                        // 数字按过滤后的列表算：连上的设备不再占一行，
-                                        // 这里跟着变 0，不会和标题里的条数打架。
-                                        let found = mdns.len();
-                                        // 探活没过的单列个数：条目还留着（标注不隐藏），
-                                        // 但先在标题里说清有几条可能是旧地址。
-                                        let dead = mdns
-                                            .iter()
-                                            .filter(|device| {
-                                                self.mdns_alive.get(&device.serial)
-                                                    == Some(&false)
+                            ui.row()
+                                .w_fill()
+                                .justify_between()
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(format!("Local（mDNS）（{}）", mdns.len()))
+                                        .font_semibold();
+                                    ui.row().gap(6).items_center().children(|ui| {
+                                        // 状态文字统一以「上次刷新时间」打头：这一行要
+                                        // truncate，放前面才不会被先截掉，也一眼看出列表多旧。
+                                        let stamp = self.mdns_refreshed_at.clone();
+                                        let status = if self.scanning {
+                                            Some(match &stamp {
+                                                Some(stamp) => format!("扫描中… · 上次 {stamp}"),
+                                                None => "扫描中…".to_string(),
                                             })
-                                            .count();
-                                        let summary = if dead > 0 {
-                                            format!("发现 {found} 台 · {dead} 个未响应")
+                                        } else if let Some(note) = &self.mdns_note {
+                                            Some(match &stamp {
+                                                Some(stamp) => format!("{stamp} · {note}"),
+                                                None => note.clone(),
+                                            })
+                                        } else if self.mdns_scanned {
+                                            // 数字按过滤后的列表算：连上的设备不再占一行，
+                                            // 这里跟着变 0，不会和标题里的条数打架。
+                                            let found = mdns.len();
+                                            // 探活没过的单列个数：条目还留着（标注不隐藏），
+                                            // 但先在标题里说清有几条可能是旧地址。
+                                            let dead = mdns
+                                                .iter()
+                                                .filter(|device| {
+                                                    self.mdns_alive.get(&device.serial)
+                                                        == Some(&false)
+                                                })
+                                                .count();
+                                            let summary = if dead > 0 {
+                                                format!("发现 {found} 台 · {dead} 个未响应")
+                                            } else {
+                                                format!("发现 {found} 台")
+                                            };
+                                            Some(match &stamp {
+                                                Some(stamp) => format!("{stamp} · {summary}"),
+                                                None => summary,
+                                            })
                                         } else {
-                                            format!("发现 {found} 台")
+                                            None
                                         };
-                                        Some(match &stamp {
-                                            Some(stamp) => format!("{stamp} · {summary}"),
-                                            None => summary,
-                                        })
-                                    } else {
-                                        None
-                                    };
-                                    if let Some(status) = status {
-                                        ui.text(status)
-                                            .text_sm()
-                                            .text_color(theme.muted_foreground)
-                                            .truncate();
-                                    }
-                                    // 当前自动扫描间隔：独立小标签，不跟状态文字一起被截断。
-                                    ui.text(format!("每 {}", mdns_interval_label(self.cfg.mdns_interval_secs)))
+                                        if let Some(status) = status {
+                                            ui.text(status)
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .truncate();
+                                        }
+                                        // 当前自动扫描间隔：独立小标签，不跟状态文字一起被截断。
+                                        ui.text(format!(
+                                            "每 {}",
+                                            mdns_interval_label(self.cfg.mdns_interval_secs)
+                                        ))
                                         .text_sm()
                                         .text_color(theme.muted_foreground);
-                                    if self.mdns_issue.is_some()
-                                        && ui
-                                            .button("排查")
+                                        if self.mdns_issue.is_some()
+                                            && ui
+                                                .button("排查")
+                                                .ghost()
+                                                .small()
+                                                .tooltip("看 mDNS 不可用的原因")
+                                                .clicked()
+                                        {
+                                            ui.open_dialog("mdns_help");
+                                        }
+                                        if ui
+                                            .button("")
                                             .ghost()
                                             .small()
-                                            .tooltip("看 mDNS 不可用的原因")
+                                            .icon(IconName::Refresh)
+                                            .icon_only()
+                                            .tooltip("重新扫描局域网无线调试设备")
+                                            .disabled(self.scanning)
                                             .clicked()
-                                    {
-                                        ui.open_dialog("mdns_help");
-                                    }
-                                    if ui
-                                        .button("")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Refresh)
-                                        .icon_only()
-                                        .tooltip("重新扫描局域网无线调试设备")
-                                        .disabled(self.scanning)
-                                        .clicked()
-                                    {
-                                        self.scan_mdns(true);
-                                    }
+                                        {
+                                            self.scan_mdns(true);
+                                        }
+                                    });
                                 });
-                            });
                             if mdns.is_empty() {
                                 // 列表为空有三种原因：mDNS 坏了、真的没扫到、扫到的都连上了。
                                 let hint = if self.mdns_issue.is_some() {
@@ -2531,9 +2610,7 @@ impl AdbTools {
                                 } else {
                                     "发现的设备都已经连接"
                                 };
-                                ui.text(hint)
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground);
+                                ui.text(hint).text_sm().text_color(theme.muted_foreground);
                             }
                             for device in &mdns {
                                 self.device_row(ui, device);
@@ -2829,88 +2906,96 @@ impl AdbTools {
                 .as_ref()
                 .is_some_and(|device| device.connected && device.state == DevState::Device);
             // 顶行：左是当前设备，右是这台设备上的操作。没选中设备时按钮留在原位变灰。
-            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                match &selected {
-                    Some(device) => {
-                        ui.column().gap(1).children(|ui| {
-                            ui.text(device.display_name()).font_semibold().truncate();
-                            ui.text(format!("{} · {}", device.serial, device.state.label()))
+            ui.row()
+                .w_fill()
+                .justify_between()
+                .items_center()
+                .children(|ui| {
+                    match &selected {
+                        Some(device) => {
+                            ui.column().gap(1).children(|ui| {
+                                ui.text(device.display_name()).font_semibold().truncate();
+                                ui.text(format!("{} · {}", device.serial, device.state.label()))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate();
+                            });
+                        }
+                        None => {
+                            ui.text("未选择设备，点上面列表里的设备行")
                                 .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .truncate();
-                        });
+                                .text_color(theme.muted_foreground);
+                        }
                     }
-                    None => {
-                        ui.text("未选择设备，点上面列表里的设备行")
-                            .text_sm()
-                            .text_color(theme.muted_foreground);
-                    }
-                }
-                // 从左到右按「加文件 → 选 APK → 推送 → 安装」排，主操作最右。
-                ui.row().gap(6).items_center().children(|ui| {
-                    if ui
-                        .button("Add Files")
-                        .ghost()
-                        .small()
-                        .tooltip("只加入列表，不推送；推送点右边的 Push")
-                        .clicked()
-                    {
-                        // 单纯加文件：不设 push_after_pick，选完只入列。
-                        ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
-                    }
-                    if ui
-                        .button("Pick APK")
-                        .outline()
-                        .small()
-                        .icon(IconName::FilePlus)
-                        .disabled(!has_device)
-                        .tooltip("选择 APK 并安装")
-                        .clicked()
-                    {
-                        self.install_after_pick = true;
-                        ui.show_file_dialog(
-                            "apk",
-                            FileDialog::open_files()
-                                .title("选择 APK")
-                                .filter("Android 安装包", &["apk"]),
-                        );
-                    }
-                    if ui
-                        .button("Push")
-                        .outline()
-                        .small()
-                        .icon(IconName::Upload)
-                        .disabled(!has_device)
-                        .tooltip("把列表里的文件推到 /sdcard/ADBTools/")
-                        .clicked()
-                    {
-                        self.push_files();
-                    }
-                    if ui
-                        .button("Install")
-                        .primary()
-                        .small()
-                        .icon(IconName::UploadLine)
-                        .disabled(!has_device)
-                        .tooltip("安装列表里的 APK")
-                        .clicked()
-                    {
-                        self.install_files();
-                    }
+                    // 从左到右按「加文件 → 选 APK → 推送 → 安装」排，主操作最右。
+                    ui.row().gap(6).items_center().children(|ui| {
+                        if ui
+                            .button("Add Files")
+                            .ghost()
+                            .small()
+                            .tooltip("只加入列表，不推送；推送点右边的 Push")
+                            .clicked()
+                        {
+                            // 单纯加文件：不设 push_after_pick，选完只入列。
+                            ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
+                        }
+                        if ui
+                            .button("Pick APK")
+                            .outline()
+                            .small()
+                            .icon(IconName::FilePlus)
+                            .disabled(!has_device)
+                            .tooltip("选择 APK 并安装")
+                            .clicked()
+                        {
+                            self.install_after_pick = true;
+                            ui.show_file_dialog(
+                                "apk",
+                                FileDialog::open_files()
+                                    .title("选择 APK")
+                                    .filter("Android 安装包", &["apk"]),
+                            );
+                        }
+                        if ui
+                            .button("Push")
+                            .outline()
+                            .small()
+                            .icon(IconName::Upload)
+                            .disabled(!has_device)
+                            .tooltip("把列表里的文件推到 /sdcard/ADBTools/")
+                            .clicked()
+                        {
+                            self.push_files();
+                        }
+                        if ui
+                            .button("Install")
+                            .primary()
+                            .small()
+                            .icon(IconName::UploadLine)
+                            .disabled(!has_device)
+                            .tooltip("安装列表里的 APK")
+                            .clicked()
+                        {
+                            self.install_files();
+                        }
+                    });
                 });
-            });
             if selected.is_some() {
                 ui.separator();
             }
 
-            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text(format!("Files（{}）", self.files.len()))
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-                if !self.files.is_empty() && ui.button("Clear").ghost().small().clicked() {
-                    self.files.clear();
-                }
-            });
+            ui.row()
+                .w_fill()
+                .justify_between()
+                .items_center()
+                .children(|ui| {
+                    ui.text(format!("Files（{}）", self.files.len()))
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                    if !self.files.is_empty() && ui.button("Clear").ghost().small().clicked() {
+                        self.files.clear();
+                    }
+                });
 
             let hovering = ui.files_hovering();
             ui.container(
@@ -2919,87 +3004,88 @@ impl AdbTools {
                     .h(Sizing::Grow(1.0))
                     .p(8)
                     .gap(2)
-                    .bg(if hovering { theme.muted } else { theme.background })
+                    .bg(if hovering {
+                        theme.muted
+                    } else {
+                        theme.background
+                    })
                     .rounded(theme.radius_sm)
                     .border(1.0, if hovering { theme.accent } else { theme.border }),
             )
             .children(|ui| {
-                    let files = self.files.clone();
-                    if files.is_empty() {
-                        // 空列表只有中间这块可点：四周留白只接拖放，免得想拖文件进来时
-                        // 一点就弹出文件选择框。
-                        ui.container(
-                            Style::column()
-                                .w_fill()
-                                .h_fill()
-                                .justify_center()
-                                .items_center(),
-                        )
-                        .children(|ui| {
-                            let (_, hint) = ui
-                                .container(
-                                    Style::column()
-                                        .items_center()
-                                        .gap(4)
-                                        .px(18)
-                                        .py(12)
-                                        .rounded(theme.radius_sm)
-                                        .border(1.0, theme.border),
-                                )
-                                .children_with_response(|ui| {
-                                    ui.icon(IconName::FolderOpen)
-                                        .text_color(theme.muted_foreground);
-                                    ui.text("点击这里添加文件")
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground);
-                                    ui.text("或把 APK / 任意文件拖进这个框")
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground);
-                                });
-                            if hint.hovered() {
-                                ui.set_cursor(CursorIcon::Pointer);
-                            }
-                            if hint.clicked() {
-                                ui.show_file_dialog(
-                                    "push",
-                                    FileDialog::open_files().title("选择文件"),
-                                );
-                            }
-                        });
-                        return;
-                    }
-                    ui.scroll().fill().children(|ui| {
-                        ui.column().w_fill().gap(1).children(|ui| {
-                            for (index, file) in files.iter().enumerate() {
-                                let name = file_name(file);
-                                let full = file.display().to_string();
-                                ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                    // 名称一行、完整路径一行：路径多半比框宽，截断后靠 tooltip 兜底。
-                                    ui.column().w(Sizing::Grow(1.0)).children(|ui| {
-                                        ui.text(&name).text_sm().font_medium().w_fill().truncate();
-                                        ui.text(&full)
-                                            .text_sm()
-                                            .mono()
-                                            .w_fill()
-                                            .truncate()
-                                            .text_color(theme.muted_foreground)
-                                            .tooltip(full.clone());
-                                    });
-                                    if ui
-                                        .button("")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Trash)
-                                        .icon_only()
-                                        .tooltip("从列表移除")
-                                        .clicked()
-                                    {
-                                        self.files.remove(index);
-                                    }
-                                });
-                            }
-                        });
+                let files = self.files.clone();
+                if files.is_empty() {
+                    // 空列表只有中间这块可点：四周留白只接拖放，免得想拖文件进来时
+                    // 一点就弹出文件选择框。
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .h_fill()
+                            .justify_center()
+                            .items_center(),
+                    )
+                    .children(|ui| {
+                        let (_, hint) = ui
+                            .container(
+                                Style::column()
+                                    .items_center()
+                                    .gap(4)
+                                    .px(18)
+                                    .py(12)
+                                    .rounded(theme.radius_sm)
+                                    .border(1.0, theme.border),
+                            )
+                            .children_with_response(|ui| {
+                                ui.icon(IconName::FolderOpen)
+                                    .text_color(theme.muted_foreground);
+                                ui.text("点击这里添加文件")
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
+                                ui.text("或把 APK / 任意文件拖进这个框")
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
+                            });
+                        if hint.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        if hint.clicked() {
+                            ui.show_file_dialog("push", FileDialog::open_files().title("选择文件"));
+                        }
                     });
+                    return;
+                }
+                ui.scroll().fill().children(|ui| {
+                    ui.column().w_fill().gap(1).children(|ui| {
+                        for (index, file) in files.iter().enumerate() {
+                            let name = file_name(file);
+                            let full = file.display().to_string();
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                // 名称一行、完整路径一行：路径多半比框宽，截断后靠 tooltip 兜底。
+                                ui.column().w(Sizing::Grow(1.0)).children(|ui| {
+                                    ui.text(&name).text_sm().font_medium().w_fill().truncate();
+                                    ui.text(&full)
+                                        .text_sm()
+                                        .mono()
+                                        .w_fill()
+                                        .truncate()
+                                        .text_color(theme.muted_foreground)
+                                        .tooltip(full.clone());
+                                });
+                                if ui
+                                    .button("")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Trash)
+                                    .icon_only()
+                                    .tooltip("从列表移除")
+                                    .clicked()
+                                {
+                                    self.files.remove(index);
+                                }
+                            });
+                        }
+                    });
+                });
             });
 
             let dropped: Vec<PathBuf> = ui.dropped_files().to_vec();
@@ -3012,20 +3098,20 @@ impl AdbTools {
     fn right_pane(&mut self, ui: &mut Ui<'_>, width: f32) {
         let theme = ui.theme();
         ui.column().w(width).h_fill().gap(8).children(|ui| {
-            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text("Scrcpy Options").font_semibold();
-                if ui
-                    .segmented(&mut self.cfg.theme)
-                    .small()
-                    .children(|group| {
+            ui.row()
+                .w_fill()
+                .justify_between()
+                .items_center()
+                .children(|ui| {
+                    ui.text("Scrcpy Options").font_semibold();
+                    if ui.segmented(&mut self.cfg.theme).small().children(|group| {
                         group.item(ThemeMode::System, "System");
                         group.item(ThemeMode::Light, "Light");
                         group.item(ThemeMode::Dark, "Dark");
-                    })
-                {
-                    store::save(&self.cfg);
-                }
-            });
+                    }) {
+                        store::save(&self.cfg);
+                    }
+                });
 
             ui.container(
                 Style::column()
@@ -3146,102 +3232,111 @@ impl AdbTools {
                     .text_color(theme.muted_foreground)
                     .w_fill()
                     .truncate();
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    let examples = ui
-                        .button("Examples")
-                        .ghost()
-                        .small()
-                        .tooltip("常用命令，点一条直接执行")
-                        .response();
-                    ui.popover(&examples).children(|ui| {
-                        self.examples_popup(ui);
-                    });
-                    ui.row().gap(6).items_center().children(|ui| {
-                        if ui
-                            .button("Show Devices")
-                            .outline()
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        let examples = ui
+                            .button("Examples")
+                            .ghost()
                             .small()
-                            .icon(IconName::Refresh)
+                            .tooltip("常用命令，点一条直接执行")
+                            .response();
+                        ui.popover(&examples).children(|ui| {
+                            self.examples_popup(ui);
+                        });
+                        ui.row().gap(6).items_center().children(|ui| {
+                            if ui
+                                .button("Show Devices")
+                                .outline()
+                                .small()
+                                .icon(IconName::Refresh)
+                                .clicked()
+                            {
+                                self.refresh(true);
+                            }
+                            if ui
+                                .button("Execute")
+                                .primary()
+                                .small()
+                                .icon(IconName::Play)
+                                .disabled(self.selected.is_none())
+                                .clicked()
+                            {
+                                self.execute_command();
+                            }
+                            if ui
+                                .button("Clear")
+                                .ghost()
+                                .small()
+                                .tooltip("清空输入框")
+                                .disabled(self.cmd.is_empty())
+                                .clicked()
+                            {
+                                let len = self.cmd.len();
+                                ui.replace_text(&input, 0..len, "");
+                                self.cmd.clear();
+                                ui.focus(&input);
+                            }
+                        });
+                    });
+            });
+
+            ui.row()
+                .w_fill()
+                .justify_between()
+                .items_center()
+                .children(|ui| {
+                    ui.text(format!("Output（{}）", self.tasks.len()))
+                        .font_semibold();
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if self
+                            .tasks
+                            .iter()
+                            .any(|task| task.status == TaskStatus::Running)
+                        {
+                            ui.text("运行中…")
+                                .text_sm()
+                                .text_color(theme.muted_foreground);
+                        }
+                        // 列表按时间正序（最早一条在最上面），所以「顶部」是最早，「底部」是最新。
+                        if ui
+                            .button("")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .icon_only()
+                            .tooltip("滚动到顶部（最早一条）")
+                            .disabled(self.tasks.is_empty())
                             .clicked()
                         {
-                            self.refresh(true);
+                            self.output_jump = Some(OutputJump::Top);
                         }
                         if ui
-                            .button("Execute")
-                            .primary()
+                            .button("")
+                            .ghost()
                             .small()
-                            .icon(IconName::Play)
-                            .disabled(self.selected.is_none())
+                            .icon(IconName::ArrowDown)
+                            .icon_only()
+                            .tooltip("滚到底部（最新一条）")
+                            .disabled(self.tasks.is_empty())
                             .clicked()
                         {
-                            self.execute_command();
+                            self.output_jump = Some(OutputJump::Bottom);
                         }
                         if ui
                             .button("Clear")
                             .ghost()
                             .small()
-                            .tooltip("清空输入框")
-                            .disabled(self.cmd.is_empty())
+                            .tooltip("清空输出列表")
+                            .disabled(self.tasks.is_empty())
                             .clicked()
                         {
-                            let len = self.cmd.len();
-                            ui.replace_text(&input, 0..len, "");
-                            self.cmd.clear();
-                            ui.focus(&input);
+                            self.tasks.clear();
                         }
                     });
                 });
-            });
-
-            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text(format!("Output（{}）", self.tasks.len())).font_semibold();
-                ui.row().gap(8).items_center().children(|ui| {
-                    if self
-                        .tasks
-                        .iter()
-                        .any(|task| task.status == TaskStatus::Running)
-                    {
-                        ui.text("运行中…")
-                            .text_sm()
-                            .text_color(theme.muted_foreground);
-                    }
-                    // 列表按时间正序（最早一条在最上面），所以「顶部」是最早，「底部」是最新。
-                    if ui
-                        .button("")
-                        .ghost()
-                        .small()
-                        .icon(IconName::ArrowUp)
-                        .icon_only()
-                        .tooltip("滚动到顶部（最早一条）")
-                        .disabled(self.tasks.is_empty())
-                        .clicked()
-                    {
-                        self.output_jump = Some(OutputJump::Top);
-                    }
-                    if ui
-                        .button("")
-                        .ghost()
-                        .small()
-                        .icon(IconName::ArrowDown)
-                        .icon_only()
-                        .tooltip("滚到底部（最新一条）")
-                        .disabled(self.tasks.is_empty())
-                        .clicked()
-                    {
-                        self.output_jump = Some(OutputJump::Bottom);
-                    }
-                    if ui
-                        .button("Clear")
-                        .ghost()
-                        .small()
-                        .tooltip("清空输出列表")
-                        .disabled(self.tasks.is_empty())
-                        .clicked()
-                    {
-                        self.tasks.clear();
-                    }
-                });
-            });
             // 滚动区的 response 要留着给标题行那两下用：cpui 的滚动状态挂在 scroll 自己身上，
             // 外框的 response 不是同一个 id。
             let mut output_scroll = None;
@@ -3264,16 +3359,20 @@ impl AdbTools {
                 // 贴着底部时才跟着新内容走（像聊天/日志）：本来就停在底部的话，新任务是
                 // 跟到底的；翻上去看旧结果就不打扰，等自己滚回底部再接着跟。滚动区首次
                 // 出现直接落在末尾，所以打开就是最新一条。
-                let (_, area) = ui.scroll().fill().stick_to_end().children_with_response(|ui| {
-                    // 组内紧、组间松：命令和它自己的输出还是一条（task_view 里 gap 2）。
-                    // 任务之间的空白主要来自输出底部的 pb(20)（见 task_view），这里只补一小段，
-                    // 合起来 28，输出再长也能一眼分出下一条命令从哪开始。
-                    ui.column().w_fill().gap(8).children(|ui| {
-                        for task in tasks.iter() {
-                            self.task_view(ui, task);
-                        }
+                let (_, area) = ui
+                    .scroll()
+                    .fill()
+                    .stick_to_end()
+                    .children_with_response(|ui| {
+                        // 组内紧、组间松：命令和它自己的输出还是一条（task_view 里 gap 2）。
+                        // 任务之间的空白主要来自输出底部的 pb(20)（见 task_view），这里只补一小段，
+                        // 合起来 28，输出再长也能一眼分出下一条命令从哪开始。
+                        ui.column().w_fill().gap(8).children(|ui| {
+                            for task in tasks.iter() {
+                                self.task_view(ui, task);
+                            }
+                        });
                     });
-                });
                 output_scroll = Some(area);
             });
 
@@ -3357,11 +3456,7 @@ impl AdbTools {
                                     }),
                             )
                             .children_with_response(|ui| {
-                                ui.text(&hint.text)
-                                    .text_sm()
-                                    .mono()
-                                    .w_fill()
-                                    .truncate();
+                                ui.text(&hint.text).text_sm().mono().w_fill().truncate();
                                 if !hint.desc.is_empty() {
                                     ui.text(&hint.desc)
                                         .text_sm()
@@ -3376,14 +3471,18 @@ impl AdbTools {
                     }
                 });
             });
-            ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text(format!("{} 条 {} 候选", hints.len(), hints[0].kind.label()))
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-                ui.text("上下键选择 · Tab/Enter 补全 · Esc 收起")
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-            });
+            ui.row()
+                .w_fill()
+                .justify_between()
+                .items_center()
+                .children(|ui| {
+                    ui.text(format!("{} 条 {} 候选", hints.len(), hints[0].kind.label()))
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                    ui.text("上下键选择 · Tab/Enter 补全 · Esc 收起")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                });
         });
         chosen
     }
@@ -3624,28 +3723,32 @@ impl AdbTools {
                             remaining.as_secs() / 60,
                             remaining.as_secs() % 60
                         );
-                        ui.row().w_fill().justify_between().items_center().children(|ui| {
-                            ui.text(&view.status).text_sm().text_color(if view.error {
-                                theme.danger
-                            } else if view.done {
-                                theme.success
-                            } else if view.expired {
-                                theme.warning
-                            } else {
-                                theme.muted_foreground
+                        ui.row()
+                            .w_fill()
+                            .justify_between()
+                            .items_center()
+                            .children(|ui| {
+                                ui.text(&view.status).text_sm().text_color(if view.error {
+                                    theme.danger
+                                } else if view.done {
+                                    theme.success
+                                } else if view.expired {
+                                    theme.warning
+                                } else {
+                                    theme.muted_foreground
+                                });
+                                if !view.done && !view.expired {
+                                    ui.text(countdown)
+                                        .text_sm()
+                                        .mono()
+                                        .text_color(if remaining.as_secs() <= 20 {
+                                            theme.danger
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .tooltip("二维码剩余有效时间");
+                                }
                             });
-                            if !view.done && !view.expired {
-                                ui.text(countdown)
-                                    .text_sm()
-                                    .mono()
-                                    .text_color(if remaining.as_secs() <= 20 {
-                                        theme.danger
-                                    } else {
-                                        theme.muted_foreground
-                                    })
-                                    .tooltip("二维码剩余有效时间");
-                            }
-                        });
                     }
                     None => {
                         ui.text("二维码已经失效，重新生成一张")
@@ -3741,69 +3844,67 @@ impl AdbTools {
         let diag = self.mdns_diag.clone();
         let mut copy_mdns_cmds = false;
         let mut ask_restart = false;
-        ui.dialog("mdns_help")
-            .title("mDNS 排查")
-            .children(|ui| {
-                let theme = ui.theme();
-                match &diag {
-                    Some(diag) => {
-                        ui.text(format!("结论：{}", diag.issue.summary()))
-                            .text_sm()
-                            .text_color(theme.warning);
-                        ui.text(format!(
-                            "后端 {} · mdns_enabled {} · Bonjour {}",
-                            diag.status.mdns_backend.as_deref().unwrap_or("未知"),
-                            match diag.status.mdns_enabled {
-                                Some(true) => "true",
-                                Some(false) => "false",
-                                None => "未知",
-                            },
-                            diag.bonjour.label()
-                        ))
+        ui.dialog("mdns_help").title("mDNS 排查").children(|ui| {
+            let theme = ui.theme();
+            match &diag {
+                Some(diag) => {
+                    ui.text(format!("结论：{}", diag.issue.summary()))
                         .text_sm()
-                        .mono()
-                        .text_color(theme.muted_foreground);
-                    }
-                    None => {
-                        ui.text("还没抓到诊断信息：先点一次刷新，再回来看这里")
-                            .text_sm()
-                            .text_color(theme.muted_foreground);
-                    }
-                }
-                ui.text("下面几行需要你自己在终端里执行（程序不会替你改系统服务）")
-                    .text_sm()
-                    .text_color(theme.muted_foreground);
-                ui.text(MDNS_HELP_COMMANDS)
+                        .text_color(theme.warning);
+                    ui.text(format!(
+                        "后端 {} · mdns_enabled {} · Bonjour {}",
+                        diag.status.mdns_backend.as_deref().unwrap_or("未知"),
+                        match diag.status.mdns_enabled {
+                            Some(true) => "true",
+                            Some(false) => "false",
+                            None => "未知",
+                        },
+                        diag.bonjour.label()
+                    ))
                     .text_sm()
                     .mono()
-                    .w_fill()
-                    .selectable();
-                let restart_helps = diag
-                    .as_ref()
-                    .map(|diag| !diag.issue.needs_system_fix())
-                    .unwrap_or(true);
-                ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("关闭").outline().clicked() {
-                        ui.close_dialog("mdns_help");
-                    }
-                    if ui.button("复制命令").ghost().icon(IconName::Copy).clicked() {
-                        copy_mdns_cmds = true;
-                    }
-                    if ui
-                        .button("重启 adb server")
-                        .primary()
-                        .disabled(!restart_helps)
-                        .tooltip(if restart_helps {
-                            "会断开当前无线连接，重连一次即可"
-                        } else {
-                            "这类原因重启 server 也没用，先按上面的命令处理"
-                        })
-                        .clicked()
-                    {
-                        ask_restart = true;
-                    }
-                });
+                    .text_color(theme.muted_foreground);
+                }
+                None => {
+                    ui.text("还没抓到诊断信息：先点一次刷新，再回来看这里")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
+                }
+            }
+            ui.text("下面几行需要你自己在终端里执行（程序不会替你改系统服务）")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            ui.text(MDNS_HELP_COMMANDS)
+                .text_sm()
+                .mono()
+                .w_fill()
+                .selectable();
+            let restart_helps = diag
+                .as_ref()
+                .map(|diag| !diag.issue.needs_system_fix())
+                .unwrap_or(true);
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("关闭").outline().clicked() {
+                    ui.close_dialog("mdns_help");
+                }
+                if ui.button("复制命令").ghost().icon(IconName::Copy).clicked() {
+                    copy_mdns_cmds = true;
+                }
+                if ui
+                    .button("重启 adb server")
+                    .primary()
+                    .disabled(!restart_helps)
+                    .tooltip(if restart_helps {
+                        "会断开当前无线连接，重连一次即可"
+                    } else {
+                        "这类原因重启 server 也没用，先按上面的命令处理"
+                    })
+                    .clicked()
+                {
+                    ask_restart = true;
+                }
             });
+        });
         if copy_mdns_cmds {
             ui.copy_text(MDNS_HELP_COMMANDS);
             self.notice("已复制排查命令", false);
@@ -3867,11 +3968,7 @@ impl AdbTools {
             let theme = ui.theme();
             match &output_view {
                 Some((cmd, output)) => {
-                    ui.text(cmd.clone())
-                        .text_sm()
-                        .mono()
-                        .w_fill()
-                        .selectable();
+                    ui.text(cmd.clone()).text_sm().mono().w_fill().selectable();
                     ui.separator();
                     let body = if output.trim().is_empty() {
                         "(no output)"
@@ -3888,7 +3985,9 @@ impl AdbTools {
                     });
                 }
                 None => {
-                    ui.text("没有内容").text_sm().text_color(theme.muted_foreground);
+                    ui.text("没有内容")
+                        .text_sm()
+                        .text_color(theme.muted_foreground);
                 }
             }
             ui.row().w_fill().justify_end().children(|ui| {
@@ -3902,32 +4001,34 @@ impl AdbTools {
         let pending = self.pending_rerun.clone();
         let mut run_now = false;
         let mut cancel_now = false;
-        ui.dialog("rerun").title("重新执行这条命令？").children(|ui| {
-            let theme = ui.theme();
-            match &pending {
-                Some((cmd, _)) => {
-                    ui.text(cmd.clone())
-                        .text_sm()
-                        .mono()
-                        .w_fill()
-                        .selectable();
-                    ui.text("这条命令会改动设备上的东西（装包 / 推文件 / 卸载 / 清数据 / 删除）")
+        ui.dialog("rerun")
+            .title("重新执行这条命令？")
+            .children(|ui| {
+                let theme = ui.theme();
+                match &pending {
+                    Some((cmd, _)) => {
+                        ui.text(cmd.clone()).text_sm().mono().w_fill().selectable();
+                        ui.text(
+                            "这条命令会改动设备上的东西（装包 / 推文件 / 卸载 / 清数据 / 删除）",
+                        )
                         .text_sm()
                         .text_color(theme.muted_foreground);
+                    }
+                    None => {
+                        ui.text("这条命令已经不在了")
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
                 }
-                None => {
-                    ui.text("这条命令已经不在了").text_sm().text_color(theme.muted_foreground);
-                }
-            }
-            ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                if ui.button("Cancel").outline().clicked() {
-                    cancel_now = true;
-                }
-                if ui.button("Run").primary().clicked() {
-                    run_now = true;
-                }
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui.button("Cancel").outline().clicked() {
+                        cancel_now = true;
+                    }
+                    if ui.button("Run").primary().clicked() {
+                        run_now = true;
+                    }
+                });
             });
-        });
         if cancel_now {
             self.pending_rerun = None;
             ui.close_dialog("rerun");
@@ -3941,7 +4042,10 @@ impl AdbTools {
 
         let menu = shell_menu::current();
         let menu_exe = shell_menu::exe_path();
-        let menu_state = self.shell_menu.clone().unwrap_or(shell_menu::State::Missing);
+        let menu_state = self
+            .shell_menu
+            .clone()
+            .unwrap_or(shell_menu::State::Missing);
         // 菜单名称展示注册表里的真值——老版本装过的文案可能和当前 build 不一样，界面照实显示。
         let registered_label = menu_state.label().map(str::to_string);
         let menu_label = registered_label
@@ -3978,7 +4082,8 @@ impl AdbTools {
             }
             // 路径太长，对话框一行放不下：标签自己一行，值另起一行铺满宽度折行显示，
             // 既不截断也能选中复制。
-            for (label, value) in [("EXE 路径", menu_exe.clone()), ("注册表", menu.reg_path())] {
+            for (label, value) in [("EXE 路径", menu_exe.clone()), ("注册表", menu.reg_path())]
+            {
                 ui.text(label).text_sm().text_color(theme.muted_foreground);
                 ui.text(value).text_sm().mono().w_fill().selectable();
             }
@@ -3992,7 +4097,8 @@ impl AdbTools {
                 ui.text(text).text_sm().text_color(color);
                 if let shell_menu::State::Installed {
                     path: Some(path), ..
-                } = &menu_state {
+                } = &menu_state
+                {
                     if stale {
                         ui.text("已注册的 EXE")
                             .text_sm()
@@ -4006,8 +4112,7 @@ impl AdbTools {
                     }
                 }
             } else {
-                ui.text("右键菜单还没注册，点下面的「安装」添加")
-                    .text_sm();
+                ui.text("右键菜单还没注册，点下面的「安装」添加").text_sm();
             }
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
                 if ui.button("Close").outline().clicked() {
@@ -4377,7 +4482,8 @@ impl AdbTools {
 
         ui.dialog("about").title("ADB Tools").children(|ui| {
             let theme = ui.theme();
-            ui.text(format!("版本 v{VERSION} · {BUILD_TAG} 构建")).font_medium();
+            ui.text(format!("版本 v{VERSION} · {BUILD_TAG} 构建"))
+                .font_medium();
             // 排查「右键菜单打开的文件到底进了哪个进程」时，端口和 exe 路径比版本号有用。
             let exe = std::env::current_exe()
                 .map(|path| path.display().to_string())
@@ -4388,59 +4494,63 @@ impl AdbTools {
 
             ui.separator();
             // 标题行：左边「更新」，右边是当前状态和那个状态下的操作。
-            ui.row().w_fill().items_center().justify_between().children(|ui| {
-                ui.text("更新").font_medium();
-                match &update_state {
-                    UpdateState::Idle => {
-                        if ui.button("检查更新").outline().small().clicked() {
-                            do_check = true;
-                        }
-                    }
-                    UpdateState::Checking => {
-                        ui.row().gap(6).items_center().children(|ui| {
-                            ui.spinner();
-                            ui.text("正在检查…")
-                                .text_sm()
-                                .text_color(theme.muted_foreground);
-                        });
-                    }
-                    UpdateState::Latest { version } => {
-                        ui.row().gap(8).items_center().children(|ui| {
-                            ui.text(format!("已是最新（v{version}）"))
-                                .text_sm()
-                                .text_color(theme.success);
-                            if ui.button("再查一次").link().small().clicked() {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.text("更新").font_medium();
+                    match &update_state {
+                        UpdateState::Idle => {
+                            if ui.button("检查更新").outline().small().clicked() {
                                 do_check = true;
                             }
-                        });
-                    }
-                    UpdateState::Available(release) => {
-                        ui.text(format!("有新版本 v{}", release.version))
-                            .text_sm()
-                            .text_color(theme.accent);
-                    }
-                    UpdateState::Downloading { done, total, .. } => {
-                        let percent = if *total > 0 {
-                            (*done as f64 / *total as f64 * 100.0).round() as u32
-                        } else {
-                            0
-                        };
-                        ui.text(format!("下载中 {percent}%"))
-                            .text_sm()
-                            .text_color(theme.muted_foreground);
-                    }
-                    UpdateState::Ready { version, .. } => {
-                        ui.text(format!("v{version} 已就绪"))
-                            .text_sm()
-                            .text_color(theme.success);
-                    }
-                    UpdateState::Failed(_) => {
-                        if ui.button("重试").outline().small().clicked() {
-                            do_check = true;
+                        }
+                        UpdateState::Checking => {
+                            ui.row().gap(6).items_center().children(|ui| {
+                                ui.spinner();
+                                ui.text("正在检查…")
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
+                            });
+                        }
+                        UpdateState::Latest { version } => {
+                            ui.row().gap(8).items_center().children(|ui| {
+                                ui.text(format!("已是最新（v{version}）"))
+                                    .text_sm()
+                                    .text_color(theme.success);
+                                if ui.button("再查一次").link().small().clicked() {
+                                    do_check = true;
+                                }
+                            });
+                        }
+                        UpdateState::Available(release) => {
+                            ui.text(format!("有新版本 v{}", release.version))
+                                .text_sm()
+                                .text_color(theme.accent);
+                        }
+                        UpdateState::Downloading { done, total, .. } => {
+                            let percent = if *total > 0 {
+                                (*done as f64 / *total as f64 * 100.0).round() as u32
+                            } else {
+                                0
+                            };
+                            ui.text(format!("下载中 {percent}%"))
+                                .text_sm()
+                                .text_color(theme.muted_foreground);
+                        }
+                        UpdateState::Ready { version, .. } => {
+                            ui.text(format!("v{version} 已就绪"))
+                                .text_sm()
+                                .text_color(theme.success);
+                        }
+                        UpdateState::Failed(_) => {
+                            if ui.button("重试").outline().small().clicked() {
+                                do_check = true;
+                            }
                         }
                     }
-                }
-            });
+                });
 
             // 状态细节：发现新版本才展开说明和按钮，其余状态只留一行字。
             match &update_state {
@@ -4461,32 +4571,37 @@ impl AdbTools {
                                 .selectable();
                         });
                     }
-                    ui.row().w_fill().gap(8).justify_end().items_center().children(|ui| {
-                        if ui.button("Release 页面").outline().clicked() {
-                            do_page = true;
-                        }
-                        match &release.setup {
-                            Some(asset) => {
-                                if ui
-                                    .button(format!("下载并安装 v{}", release.version))
-                                    .primary()
-                                    .clicked()
-                                {
-                                    do_download = true;
+                    ui.row()
+                        .w_fill()
+                        .gap(8)
+                        .justify_end()
+                        .items_center()
+                        .children(|ui| {
+                            if ui.button("Release 页面").outline().clicked() {
+                                do_page = true;
+                            }
+                            match &release.setup {
+                                Some(asset) => {
+                                    if ui
+                                        .button(format!("下载并安装 v{}", release.version))
+                                        .primary()
+                                        .clicked()
+                                    {
+                                        do_download = true;
+                                    }
+                                    if asset.size > 0 {
+                                        ui.text(update::human_size(asset.size))
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground);
+                                    }
                                 }
-                                if asset.size > 0 {
-                                    ui.text(update::human_size(asset.size))
+                                None => {
+                                    ui.text("这个版本没有 setup.exe")
                                         .text_sm()
-                                        .text_color(theme.muted_foreground);
+                                        .text_color(theme.warning);
                                 }
                             }
-                            None => {
-                                ui.text("这个版本没有 setup.exe")
-                                    .text_sm()
-                                    .text_color(theme.warning);
-                            }
-                        }
-                    });
+                        });
                 }
                 UpdateState::Downloading { done, total, .. } => {
                     let fraction = if *total > 0 {
@@ -4495,18 +4610,22 @@ impl AdbTools {
                         0.0
                     };
                     ui.progress(fraction).w_fill();
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
-                        ui.text(format!(
-                            "{} / {}",
-                            update::human_size(*done),
-                            update::human_size(*total)
-                        ))
-                        .text_sm()
-                        .text_color(theme.muted_foreground);
-                        if ui.button("取消").link().small().clicked() {
-                            do_cancel = true;
-                        }
-                    });
+                    ui.row()
+                        .w_fill()
+                        .justify_between()
+                        .items_center()
+                        .children(|ui| {
+                            ui.text(format!(
+                                "{} / {}",
+                                update::human_size(*done),
+                                update::human_size(*total)
+                            ))
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                            if ui.button("取消").link().small().clicked() {
+                                do_cancel = true;
+                            }
+                        });
                 }
                 UpdateState::Ready { path, version } => {
                     ui.text(format!("v{version} 安装包已下载并通过 SHA256 校验"))
@@ -4588,10 +4707,9 @@ impl AdbTools {
         if do_download {
             // 只认 setup.exe：zip 是绿色版，拉起来当安装器用会打开压缩包，不是更新。
             let pending = match &self.update {
-                UpdateState::Available(release) => release
-                    .setup
-                    .clone()
-                    .map(|asset| (release.clone(), asset)),
+                UpdateState::Available(release) => {
+                    release.setup.clone().map(|asset| (release.clone(), asset))
+                }
                 _ => None,
             };
             if let Some((release, asset)) = pending {
@@ -4696,9 +4814,7 @@ impl App for AdbTools {
         let avail = window_width - PANE_PAD * 2.0 - PANE_GAP;
         // 先按权重取，再保证左栏不低于 LEFT_MIN（此时右栏让位），最后兜住右栏自身窄限。
         // 用 min().max() 而不是 clamp()：avail 极端小时上下界会颠倒，clamp 会 panic。
-        let right_width = (avail * RIGHT_WEIGHT)
-            .min(avail - LEFT_MIN)
-            .max(RIGHT_MIN);
+        let right_width = (avail * RIGHT_WEIGHT).min(avail - LEFT_MIN).max(RIGHT_MIN);
         let left_width = avail - right_width;
 
         ui.column()
@@ -4721,9 +4837,8 @@ impl App for AdbTools {
         self.dialogs(ui);
 
         // 文件选择框的结果
-        let apk_pick: Option<Vec<PathBuf>> = ui
-            .file_dialog_result("apk")
-            .map(|paths| paths.to_vec());
+        let apk_pick: Option<Vec<PathBuf>> =
+            ui.file_dialog_result("apk").map(|paths| paths.to_vec());
         if let Some(paths) = apk_pick {
             self.add_files(paths);
             if self.install_after_pick {
@@ -4731,9 +4846,8 @@ impl App for AdbTools {
                 self.install_files();
             }
         }
-        let push_pick: Option<Vec<PathBuf>> = ui
-            .file_dialog_result("push")
-            .map(|paths| paths.to_vec());
+        let push_pick: Option<Vec<PathBuf>> =
+            ui.file_dialog_result("push").map(|paths| paths.to_vec());
         if let Some(paths) = push_pick {
             // 只入列，推送要用户再点 Push。
             self.add_files(paths);
@@ -4768,7 +4882,8 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(
 }
 
 /// `192.168.1.7:5555` → `192.168.1.7`，用来判断 mDNS 条目和已连设备是不是同一台。
-fn host_of(serial: &str) -> String {    serial
+fn host_of(serial: &str) -> String {
+    serial
         .rsplit_once(':')
         .map(|(host, _)| host.to_string())
         .unwrap_or_else(|| serial.to_string())
@@ -4776,7 +4891,9 @@ fn host_of(serial: &str) -> String {    serial
 
 /// `adb-xxxx-xxxx._adb-tls-connect._tcp` → `adb-xxxx-xxxx`（mDNS 实例名）。
 fn mdns_instance_of(serial: &str) -> Option<&str> {
-    serial.split_once("._adb-tls-").map(|(instance, _)| instance)
+    serial
+        .split_once("._adb-tls-")
+        .map(|(instance, _)| instance)
 }
 
 /// `adb-…… (2)._adb-tls-connect._tcp` → 同一条 mDNS 服务的 `ip:port`。
@@ -5212,14 +5329,8 @@ mod tests {
     /// 偶发超时给到第三次。
     #[test]
     fn qr_aborts_early_only_on_hard_failures() {
-        assert!(qr_should_abort(
-            1,
-            Some(&adb::MdnsIssue::BonjourStopped)
-        ));
-        assert!(qr_should_abort(
-            1,
-            Some(&adb::MdnsIssue::DisabledByEnv)
-        ));
+        assert!(qr_should_abort(1, Some(&adb::MdnsIssue::BonjourStopped)));
+        assert!(qr_should_abort(1, Some(&adb::MdnsIssue::DisabledByEnv)));
         assert!(!qr_should_abort(1, Some(&adb::MdnsIssue::Timeout)));
         assert!(!qr_should_abort(2, Some(&adb::MdnsIssue::Timeout)));
         assert!(qr_should_abort(3, Some(&adb::MdnsIssue::Timeout)));
@@ -5246,7 +5357,11 @@ mod tests {
     #[test]
     fn examples_match_the_json() {
         let list = command_examples();
-        assert_eq!(list.len(), 18, "示例条数要和 assets/command_examples.json 一致");
+        assert_eq!(
+            list.len(),
+            18,
+            "示例条数要和 assets/command_examples.json 一致"
+        );
         assert_eq!(list[0].args, "version");
         assert!(!list[0].need_device);
         assert_eq!(list[5].args, "shell wm size");
@@ -5265,7 +5380,11 @@ mod tests {
             .iter()
             .find(|example| example.args.contains("sed -E"))
             .expect("示例里应有一条 sed 命令");
-        assert!(sed.args.contains("/\\1/'"), "反斜杠要解成单个：{}", sed.args);
+        assert!(
+            sed.args.contains("/\\1/'"),
+            "反斜杠要解成单个：{}",
+            sed.args
+        );
     }
 
     #[test]
@@ -5278,7 +5397,8 @@ mod tests {
         // 不需要设备：不补 -s，按空白切分。
         assert_eq!(example_args("devices -l", None), vec!["devices", "-l"]);
         // 带管道和引号的一段原样留给手机端 shell，别在本地拆开。
-        let long = "shell dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity'";
+        let long =
+            "shell dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity'";
         assert_eq!(
             example_args(long, Some("s1")),
             vec![
@@ -5303,12 +5423,28 @@ mod tests {
             instance: instance.to_string(),
         };
         let list = mdns_devices(vec![
-            service("adb-bb0c022c-Pj0nX2", "_adb-tls-connect._tcp", "192.168.1.116:39339"),
-            service("adb-4898d106-6o5tOo", "_adb-tls-connect._tcp", "192.168.1.117:38455"),
-            service("adb-4898d106-6o5tOo (2)", "_adb-tls-connect._tcp", "192.168.1.117:42175"),
+            service(
+                "adb-bb0c022c-Pj0nX2",
+                "_adb-tls-connect._tcp",
+                "192.168.1.116:39339",
+            ),
+            service(
+                "adb-4898d106-6o5tOo",
+                "_adb-tls-connect._tcp",
+                "192.168.1.117:38455",
+            ),
+            service(
+                "adb-4898d106-6o5tOo (2)",
+                "_adb-tls-connect._tcp",
+                "192.168.1.117:42175",
+            ),
             service("adb-bb0c022c", "_adb._tcp", "192.168.1.116:5555"),
             // 配对端口不是设备，不能进列表。
-            service("adb-bb0c022c", "_adb-tls-pairing._tcp", "192.168.1.116:41234"),
+            service(
+                "adb-bb0c022c",
+                "_adb-tls-pairing._tcp",
+                "192.168.1.116:41234",
+            ),
         ]);
         let serials: Vec<&str> = list.iter().map(|device| device.serial.as_str()).collect();
         assert_eq!(

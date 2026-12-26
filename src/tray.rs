@@ -20,9 +20,9 @@ pub use imp::{notify, start, stop};
 #[cfg(windows)]
 mod imp {
     use std::ptr;
-    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
     use std::sync::mpsc::Sender;
+    use std::sync::OnceLock;
 
     use cpui::Waker;
 

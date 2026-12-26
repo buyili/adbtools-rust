@@ -50,7 +50,10 @@ pub const fn current() -> Menu {
 impl Menu {
     /// 注册表根路径（带 `HKEY_CURRENT_USER\` 前缀）。
     pub fn reg_path(&self) -> String {
-        format!("HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\{}", self.key)
+        format!(
+            "HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\{}",
+            self.key
+        )
     }
 
     fn command_path(&self) -> String {
@@ -87,7 +90,9 @@ impl State {
     /// 已注册的 exe 和当前 exe 不是同一个 → 建议更新（exe 被挪走了或换了构建）。
     pub fn stale(&self, exe: &str) -> bool {
         match self {
-            State::Installed { path: Some(path), .. } => !path.eq_ignore_ascii_case(exe),
+            State::Installed {
+                path: Some(path), ..
+            } => !path.eq_ignore_ascii_case(exe),
             _ => false,
         }
     }
@@ -131,7 +136,8 @@ pub fn install() -> Result<(), String> {
         .map_err(|err| format!("{verb}\\Icon：{err}"))?;
     // command 子键：`%1` 由 Shell 替换成被右键对象的路径。
     let command = format!("{}\\command", verb);
-    add_default(&command, &format!("\"{exe}\" \"%1\"")).map_err(|err| format!("{command}：{err}"))?;
+    add_default(&command, &format!("\"{exe}\" \"%1\""))
+        .map_err(|err| format!("{command}：{err}"))?;
     // 老版本把 Icon 写成了同名子键，值不会顶掉子键、两者会共存让图标行为不确定，
     // 这里顺手删掉旧子键；新机器本来就没有，删失败不影响安装。
     let _ = run_reg(&["delete", &format!("{verb}\\Icon"), "/f"]);
@@ -321,7 +327,10 @@ mod tests {
             Some("C:\\Program Files\\x\\a.exe")
         );
         // 老记录没引号
-        assert_eq!(quoted_path("C:\\a\\b.exe %1").as_deref(), Some("C:\\a\\b.exe"));
+        assert_eq!(
+            quoted_path("C:\\a\\b.exe %1").as_deref(),
+            Some("C:\\a\\b.exe")
+        );
         assert_eq!(quoted_path("\"broken"), None);
     }
 }
