@@ -3222,18 +3222,24 @@ impl AdbTools {
                         .clicked();
                 });
             });
-            if !task.output.trim().is_empty() {
-                // 输出底下留 20：长输出时下一条命令不贴着最后一行，最后一条也不顶到面板底边。
-                ui.container(Style::column().w_fill().pb(20))
-                    .children(|ui| {
-                        ui.text(&task.output)
-                            .text_sm()
-                            .mono()
-                            .text_color(theme.muted_foreground)
-                            .w_fill()
-                            .selectable();
-                    });
-            }
+            // 命令和它自己的输出之间拉一条满宽横线，和 Flutter 版的 Divider(height: 1.0) 对齐：
+            // 输出一长，一眼就能分出哪一行是命令、下面是它的输出。照 Flutter 版的做法固定在命令行
+            // 下面，输出为空（还在跑、或本来没输出）也照画，每条任务的版式保持一致。
+            ui.separator();
+            // 输出块常驻：没输出也把底下那 20 占住，空输出（含还在跑）的任务到下一条的间距
+            // 和有输出的一致（20 + 外层 gap 8 = 28），最后一条也不贴面板底边。
+            ui.container(Style::column().w_fill().pb(20))
+                .children(|ui| {
+                    if task.output.trim().is_empty() {
+                        return;
+                    }
+                    ui.text(&task.output)
+                        .text_sm()
+                        .mono()
+                        .text_color(theme.muted_foreground)
+                        .w_fill()
+                        .selectable();
+                });
         });
         if do_copy {
             ui.copy_text(&task.cmd);
