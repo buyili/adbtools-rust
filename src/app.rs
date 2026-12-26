@@ -1335,9 +1335,11 @@ impl AdbTools {
         args.extend(scrcpy::extra_args(&extra));
         let display = format!("scrcpy {}", args.join(" "));
         let id = self.push_task_with(display, rerun);
+        // 投屏也走这台 adb：scrcpy 自己按 PATH 找的话，可能和上面那些命令不是同一个客户端。
+        let adb = self.adb.exe.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
-            let mut child = match scrcpy::spawn(&exe, &args) {
+            let mut child = match scrcpy::spawn(&exe, &adb, &args) {
                 Ok(child) => child,
                 Err(err) => {
                     let _ = tx.send(Msg::Done {

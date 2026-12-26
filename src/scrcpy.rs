@@ -30,7 +30,22 @@ pub fn extra_args(extra: &[String]) -> Vec<String> {
         .collect()
 }
 
-pub fn spawn(exe: &str, args: &[String]) -> std::io::Result<Child> {
+/// 要传给 scrcpy 的 `ADB` 环境变量值。
+///
+/// scrcpy 自己起 adb 时不看 exe 同目录（Windows 上直接按名字走 PATH），只认 `ADB`
+/// 环境变量。这里把本应用解析到的同一个 adb 传下去，投屏和命令行才是同一个客户端。
+///
+/// 解析兜底值就是裸名字 `adb`（随包和 PATH 都没找到）：这时不设。设了等于什么都没做，
+/// 还会把用户原本设的 `ADB` 覆盖成同名值。
+pub fn adb_env(adb: &str) -> Option<&str> {
+    let adb = adb.trim();
+    if adb.is_empty() || adb.eq_ignore_ascii_case("adb") || adb.eq_ignore_ascii_case("adb.exe") {
+        return None;
+    }
+    Some(adb)
+}
+
+pub fn spawn(exe: &str, adb: &str, args: &[String]) -> std::io::Result<Child> {
     let mut command = Command::new(exe);
     #[cfg(windows)]
     {
@@ -47,10 +62,52 @@ pub fn spawn(exe: &str, args: &[String]) -> std::io::Result<Child> {
         // scrcpy 自己的日志仍然走下面 piped 的 stdout/stderr，Output 面板不受影响。
         command.creation_flags(0x0800_0000);
     }
+    // scrcpy 只认 ADB 环境变量（Windows 上不会去 exe 同目录找 adb.exe）。传本应用
+    // 解析到的那个 adb，两边才不会各拿一个客户端去抢 5037 的同一个 server。
+    if let Some(adb) = adb_env(adb) {
+        command.env("ADB", adb);
+    }
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 兜底值是裸名字 `adb`：不设，免得把用户自己的 `ADB` 覆盖成同名值。
+    #[test]
+    fn bare_adb_names_are_not_exported() {
+        assert_eq!(adb_env(""), None);
+        assert_eq!(adb_env("   "), None);
+        assert_eq!(adb_env("adb"), None);
+        assert_eq!(adb_env(" adb "), None);
+        assert_eq!(adb_env("ADB.EXE"), None);
+    }
+
+    /// 解析到具体文件时原样传下去：路径里的空格和反斜杠一个都不能动。
+    #[test]
+    fn resolved_paths_are_exported_verbatim() {
+        let path = r"D:\Program Files\adbtools-rust\bin\tools\platform-tools\adb.exe";
+        assert_eq!(adb_env(path), Some(path));
+        assert_eq!(adb_env(&format!("  {path}  ")), Some(path));
+    }
+
+    /// `spawn` 真的把它写进了子进程环境，而不只是算出一个字符串。
+    #[cfg(windows)]
+    #[test]
+    fn spawn_exports_adb_to_the_child() {
+        let path = r"C:\tools\platform-tools\adb.exe";
+        let args = vec!["/c".to_string(), "echo".to_string(), "%ADB%".to_string()];
+        let out = spawn("cmd.exe", path, &args)
+            .expect("起 cmd")
+            .wait_with_output()
+            .expect("读 cmd 输出");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(path), "子进程没拿到 ADB：{text}");
+    }
 }

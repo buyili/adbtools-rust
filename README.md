@@ -114,6 +114,8 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 
 被调用的 adb、reg、curl 统一加了 `CREATE_NO_WINDOW`，不会闪黑框。scrcpy 也是 `CREATE_NO_WINDOW`：它自己起 adb 时会继承父进程的控制台，父进程若连控制台都没有（`DETACHED_PROCESS` 就是），系统会给每个 adb 新分配一个，一次投屏就冒出几个黑框。
 
+投屏时 scrcpy 用的是这里解析到的**同一个** adb：启动前把该路径写进子进程的 `ADB` 环境变量（scrcpy 只认这个变量，Windows 上不会去 exe 同目录找 `adb.exe`），所以随包 adb 即使不在 `PATH` 里，投屏也能用上它；解析结果只是裸名字 `adb` 时不设，保持继承。
+
 ## adb 环境检测
 
 顶栏「环境」按钮点开就自动检测一次（后台线程，标题右侧转圈），「重新检测」可以随时再跑：

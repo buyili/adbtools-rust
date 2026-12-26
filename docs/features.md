@@ -105,6 +105,7 @@
 | 命令框追加参数 | 用户写的 `scrcpy --record a.mp4` 去掉首个 `scrcpy` 后追加 | `scrcpy::extra_args` |
 | 进程启动 | 用 `CREATE_NO_WINDOW`（`0x0800_0000`），输出 piped 回填输出区。**不能换 `DETACHED_PROCESS`**：scrcpy 自己起 adb 时继承父进程控制台，父进程没控制台就会给每个 adb 新分配一个，一次投屏冒出几个黑框 | `scrcpy::spawn` |
 | 默认参数 | 行内 `Scrcpy` 按钮与命令框的 `scrcpy` 都走同一套选项 | `app::launch_scrcpy` |
+| 投屏用的 adb | 启动前把本应用当前解析到的 adb 设进子进程的 `ADB` 环境变量，scrcpy 只认这个变量（Windows 上不看 exe 同目录），投屏和命令行才是同一个客户端；解析结果只是裸名字 `adb` 时不设，免得覆盖用户自己的 `ADB` | `scrcpy::spawn`、`scrcpy::adb_env`、`app::launch_scrcpy` |
 
 ## 6. 命令控制台
 
@@ -249,13 +250,14 @@
 
 ## 16. 自测覆盖
 
-`cargo test` 共 63 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
+`cargo test` 共 67 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
 | `adb.rs` | 37 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、PATH 多 adb、server 端点环境变量；另有 1 条 `#[ignore]` 的真机探测 |
-| `app.rs` | 10 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定 |
+| `app.rs` | 11 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定 |
 | `autocomplete.rs` | 4 | 数据集完整读取、待补类型判定、建议与填入、空输入无建议 |
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |
 | `update.rs` | 6 | Release 字段解析、版本比较、JSON 嵌套与转义、说明清洗成纯文本、体积格式化，另 1 条联网用例带 `#[ignore]` |
 | `shell_menu.rs` | 3 | Debug / Release 用不同 key、失效比较忽略大小写、`"<exe>" "%1"` 取出 exe |
+| `scrcpy.rs` | 3 | 裸名字 `adb` 不导出、完整路径原样导出、`spawn` 真的把 `ADB` 写进子进程环境（起 `cmd /c echo %ADB%` 读回来） |
