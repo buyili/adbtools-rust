@@ -45,6 +45,8 @@ enum Msg {
     Devices {
         devices: Vec<Device>,
         raw: String,
+        /// 这一轮没拿到有效结果（adb 报错或超时），设备列表不可信。
+        stalled: bool,
     },
     /// `manual` 表示是用户点了刷新按钮，还是 30 秒的自动节流扫的。
     Mdns {
@@ -200,6 +202,8 @@ pub struct AdbTools {
     last_refresh: Instant,
     last_scan: Instant,
     refresh_due: bool,
+    /// adb server 卡死过（最近一次轮询拿不到有效结果）。只在状态翻转时提示一次。
+    adb_stalled: bool,
 
     pair_ip: String,
     pair_code: String,
@@ -304,6 +308,7 @@ impl AdbTools {
             last_refresh: Instant::now() - Duration::from_secs(60),
             last_scan: Instant::now() - Duration::from_secs(60),
             refresh_due: false,
+            adb_stalled: false,
             pair_ip: String::new(),
             pair_code: String::new(),
             qr: None,
@@ -542,14 +547,19 @@ impl AdbTools {
         let adb = self.adb.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
-            let (mut devices, raw) = adb.list_devices();
-            for device in devices.iter_mut().filter(|d| d.connected) {
-                adb.enrich(device);
+            let (mut devices, raw, ok) = adb.list_devices();
+            // 拿不到有效结果（错误、超时）时别接着补信息：server 卡死的时候
+            // 每台设备再发一遍 shell，只会把这轮刷新拖得更久。
+            if ok {
+                for device in devices.iter_mut().filter(|d| d.connected) {
+                    adb.enrich(device);
+                }
+                dedupe_mdns_transports(&mut devices);
             }
-            dedupe_mdns_transports(&mut devices);
             let _ = tx.send(Msg::Devices {
                 devices,
                 raw,
+                stalled: !ok,
             });
             if let Some(waker) = waker {
                 waker.wake();
@@ -636,11 +646,25 @@ impl AdbTools {
     fn pump(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Devices { devices, raw } => {
+                Msg::Devices { devices, raw, stalled } => {
                     self.refreshing = false;
-                    self.connected = devices;
+                    if stalled {
+                        // 卡住时保留上一次的设备列表：这轮结果不可信，清空反而像「设备全掉了」。
+                        if !self.adb_stalled {
+                            self.adb_stalled = true;
+                            let first = raw.lines().find(|line| !line.trim().is_empty());
+                            let hint = first.unwrap_or("adb 无响应").trim().to_string();
+                            self.notice(format!("adb 无响应，10 秒后重试：{hint}"), true);
+                        }
+                    } else {
+                        if self.adb_stalled {
+                            self.adb_stalled = false;
+                            self.notice("adb 已恢复", false);
+                        }
+                        self.connected = devices;
+                    }
                     if let Some(id) = self.pending_refresh.take() {
-                        self.finish_task(id, raw, true);
+                        self.finish_task(id, raw, !stalled);
                     }
                     // 选中的设备掉线后就不再算选中，和原版一样（刷新时若找不到就置空）；
                     // 历史列表里的条目本来也不能选。
@@ -1401,7 +1425,7 @@ impl AdbTools {
             let Some(target) = target else {
                 // adb 自己的 mDNS 会自动连已配对的设备，可能列表里已经有了。
                 let prefix = format!("{ip}:");
-                let (devices, _) = adb.list_devices();
+                let (devices, _, _) = adb.list_devices();
                 let serial = devices
                     .iter()
                     .find(|device| device.serial.starts_with(&prefix))

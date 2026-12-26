@@ -2,6 +2,7 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,39 @@ fn has_error_prefix(line: &str) -> bool {
         .unwrap_or(lowered.as_str())
         .trim_start();
     rest.starts_with("error:")
+}
+
+/// adb 三类「server 没起来 / 起来了就死 / 握手读不到 OKAY」的瞬时故障文案。
+///
+/// 出现这些字样时 server 往往只是刚崩过一次，再跑一次就好；不是命令本身有问题。
+const TRANSIENT: [&str; 3] = [
+    "could not read ok from adb server",
+    "failed to start daemon",
+    "cannot connect to daemon",
+];
+
+fn is_transient(out: &Out) -> bool {
+    let text = format!("{}\n{}", out.stdout, out.stderr).to_ascii_lowercase();
+    TRANSIENT.iter().any(|sign| text.contains(sign))
+}
+
+/// 设备列表 6 秒：本机实测 server 冷启动（客户端顺手把 daemon 拉起来）就要 2.1 秒，
+/// 得留出余量；真卡死时 6 秒足够判断，界面下一轮 10 秒还会再来一次。
+const DEVICES_TIMEOUT: Duration = Duration::from_secs(6);
+/// 单台设备的信息补全 6 秒：`getprop` 串一次正常不到 1 秒。
+const ENRICH_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// 从参数里取真正的子命令（跳过 `-s <serial>` / `-P <port>` 这类全局前缀），只给超时文案用。
+fn command_label(args: &[&str]) -> String {
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "-s" | "-t" | "-H" | "-P" | "-L" => index += 2,
+            "-d" | "-e" => index += 1,
+            other => return other.to_string(),
+        }
+    }
+    "adb".to_string()
 }
 
 pub struct Adb {
@@ -134,20 +168,8 @@ impl Adb {
         };
 
         // 先接管两条管道，再进轮询循环：读线程一直读到底，子进程就不会被缓冲卡住。
-        let out_reader = child.stdout.take().map(|mut pipe| {
-            thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
-        });
-        let err_reader = child.stderr.take().map(|mut pipe| {
-            thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
-        });
+        let out_reader = child.stdout.take().map(spawn_reader);
+        let err_reader = child.stderr.take().map(spawn_reader);
 
         let start = Instant::now();
         let mut status = None;
@@ -177,16 +199,30 @@ impl Adb {
             }
         }
 
-        // 进程已经结束（或被 kill），管道读到 EOF，线程随即收工；超时也保留已抓到的输出。
-        let stdout = join_reader(out_reader);
-        let mut stderr = join_reader(err_reader);
+        // 进程已经结束（或被 kill），管道正常读到 EOF；被 kill 的那种只等 500ms，
+        // 免得孙子进程攥着管道把超时又拖回原形。
+        let grace = if timed_out || wait_err.is_some() {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(2)
+        };
+        let stdout = collect_reader(out_reader, grace);
+        let mut stderr = collect_reader(err_reader, grace);
 
         let ok = status.map(|state| state.success()).unwrap_or(false);
         if wait_err.is_some() || timed_out {
             if !stderr.is_empty() {
                 stderr.push('\n');
             }
-            stderr.push_str(wait_err.as_deref().unwrap_or("命令超时"));
+            // 超时要说清是哪条命令、等了多久：`adb devices` 卡住时这行就是界面上唯一的线索。
+            let tail = wait_err.unwrap_or_else(|| {
+                format!(
+                    "adb {} 无响应（超时 {} 秒）",
+                    command_label(args),
+                    timeout.as_secs().max(1)
+                )
+            });
+            stderr.push_str(&tail);
             return Out {
                 stdout,
                 stderr,
@@ -194,6 +230,17 @@ impl Adb {
             };
         }
         Out { stdout, stderr, ok }
+    }
+
+    /// 带超时 + 一次重试。只对「server 没起来、起来了就死、握手读不到 OKAY」这类
+    /// 瞬时故障重试；设备不在、参数错这类真失败原样返回，也不做循环重试。
+    pub fn run_retry(&self, args: &[&str], timeout: Duration) -> Out {
+        let first = self.run_timeout(args, timeout);
+        if !is_transient(&first) {
+            return first;
+        }
+        sleep(Duration::from_millis(300));
+        self.run_timeout(args, timeout)
     }
 
     /// 在指定设备上跑一段 shell 脚本。
@@ -219,10 +266,14 @@ impl Adb {
         list
     }
 
-    /// `adb devices -l`，返回设备列表和原始输出。
-    pub fn list_devices(&self) -> (Vec<Device>, String) {
-        let out = self.run(&["devices", "-l"]);
-        (parse_devices(&out.stdout), out.text())
+    /// `adb devices -l`，返回设备列表、原始输出，以及这次是否拿到了有效结果。
+    ///
+    /// 第三个返回值是给调用方判断「要不要接着 `enrich`」用的：server 卡死超时的时候，
+    /// 设备列表不可信，再对每台机器发一遍 shell 只会把线程拖得更久。
+    pub fn list_devices(&self) -> (Vec<Device>, String, bool) {
+        let out = self.run_retry(&["devices", "-l"], DEVICES_TIMEOUT);
+        let ok = !out.failed();
+        (parse_devices(&out.stdout), out.text(), ok)
     }
 
     /// 一次 shell 往返把品牌、型号、硬件 ID、别名都读回来。
@@ -234,7 +285,11 @@ getprop ro.serialno; \
 getprop ro.boot.serialno; \
 settings get global adb_tools_device_name; \
 settings get secure android_id";
-        let out = self.shell(&device.serial, SCRIPT);
+        // 带超时：设备半死时 `getprop` 也能挂住，不能让一次信息补全把刷新线程锁死。
+        let out = self.run_timeout(
+            &["-s", device.serial.as_str(), "shell", SCRIPT],
+            ENRICH_TIMEOUT,
+        );
         if !out.ok {
             return;
         }
@@ -511,12 +566,26 @@ fn is_dup_suffix(token: &str) -> bool {
     !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_digit())
 }
 
-/// 读线程的收尾：进程结束后管道到 EOF，`join` 只为了取回内容，不关心读错误。
-fn join_reader(handle: Option<thread::JoinHandle<Vec<u8>>>) -> String {
-    match handle.map(|handle| handle.join()) {
+/// 读线程的收尾：故意不用 `join`。
+///
+/// 子进程被 kill 之后，它自己起的孙子进程（`cmd /c ping …` 那种）可能还攥着同一条管道，
+/// 一直等 EOF 会把「1 秒超时」拖成「等孙子自己跑完」。这里只等一小会儿，拿不到就算了。
+fn collect_reader(reader: Option<Receiver<Vec<u8>>>, wait: Duration) -> String {
+    match reader.map(|reader| reader.recv_timeout(wait)) {
         Some(Ok(buf)) => String::from_utf8_lossy(&buf).into_owned(),
         _ => String::new(),
     }
+}
+
+/// 起一条读线程，读完把内容发回来。
+fn spawn_reader<R: Read + Send + 'static>(mut pipe: R) -> Receiver<Vec<u8>> {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
 }
 
 fn clean(value: &str) -> Option<String> {
@@ -640,6 +709,104 @@ mod failed_tests {
     #[test]
     fn error_inside_text_is_ignored() {
         assert!(!out("some error: but not at line start", "", true).failed());
+    }
+}
+
+#[cfg(test)]
+mod transient_tests {
+    use super::{command_label, is_transient, Out};
+
+    fn out(stdout: &str, stderr: &str, ok: bool) -> Out {
+        Out {
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            ok,
+        }
+    }
+
+    /// 真机实测：adb 起不来时客户端就是这三行，第二行决定要不要重试。
+    #[test]
+    fn server_start_failure_is_transient() {
+        let text = "* daemon not running; starting now at tcp:5037\n\
+                    could not read ok from ADB Server\n\
+                    * failed to start daemon\n\
+                    adb.exe: failed to check server version: cannot connect to daemon";
+        assert!(is_transient(&out("", text, false)));
+    }
+
+    /// 设备不在、参数错这类不是瞬时故障，重试只会白等一次。
+    #[test]
+    fn device_not_found_is_not_transient() {
+        let out = out("", "adb: error: device '192.168.1.112:5555' not found", false);
+        assert!(!is_transient(&out));
+    }
+
+    #[test]
+    fn timeout_text_names_the_subcommand() {
+        // 超时文案直接展示在界面上，`-s <serial>` 这类前缀不该出现在里面。
+        assert_eq!(command_label(&["devices", "-l"]), "devices");
+        assert_eq!(
+            command_label(&["-s", "192.168.1.116:5555", "shell", "getprop"]),
+            "shell"
+        );
+        assert_eq!(command_label(&["-d", "install", "app.apk"]), "install");
+        assert_eq!(command_label(&[]), "adb");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod retry_tests {
+    use super::Adb;
+    use std::time::{Duration, Instant};
+
+    /// 卡住的命令必须被真的杀掉，并且超时文案要说清是哪条命令、等了多久。
+    #[test]
+    fn timeout_kills_the_child_and_names_it() {
+        let adb = Adb::new("cmd.exe");
+        let start = Instant::now();
+        let out = adb.run_timeout(
+            &["/c", "ping", "-n", "30", "127.0.0.1"],
+            Duration::from_secs(1),
+        );
+        assert!(!out.ok);
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "超时没生效，等了 {:?}",
+            start.elapsed()
+        );
+        assert!(
+            out.stderr.contains("无响应（超时 1 秒）"),
+            "超时文案不对：{}",
+            out.stderr
+        );
+    }
+
+    /// 瞬时故障只重试一次：桩脚本每次都往文件里追加一行，数行数就知道跑了几次。
+    #[test]
+    fn transient_failure_is_retried_exactly_once() {
+        let dir = std::env::temp_dir().join(format!("adbtools-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let counter = dir.join("count.txt");
+        let _ = std::fs::remove_file(&counter);
+        let bat = dir.join("fail.bat");
+        std::fs::write(
+            &bat,
+            format!(
+                "@echo off\r\necho x>>\"{}\"\r\necho could not read ok from ADB Server\r\nexit /b 1\r\n",
+                counter.display()
+            ),
+        )
+        .expect("写桩脚本");
+
+        let adb = Adb::new("cmd.exe");
+        let out = adb.run_retry(&["/c", bat.to_str().unwrap()], Duration::from_secs(10));
+        assert!(!out.ok);
+        let runs = std::fs::read_to_string(&counter)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(runs, 2, "瞬时错误应该正好跑两次，实际 {runs} 次");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
