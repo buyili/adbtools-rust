@@ -74,6 +74,14 @@ enum Msg {
         output: String,
         ok: bool,
     },
+    /// 一键切 Wi-Fi 的结果：`address` 是成功时的 `ip:port`，`reason` 是失败时能直接显示的一句话。
+    WifiDone {
+        id: u64,
+        output: String,
+        ok: bool,
+        address: Option<String>,
+        reason: String,
+    },
     Line {
         id: u64,
         line: String,
@@ -1010,6 +1018,25 @@ impl AdbTools {
                         }
                     }
                 }
+                Msg::WifiDone {
+                    id,
+                    output,
+                    ok,
+                    address,
+                    reason,
+                } => {
+                    self.finish_task(id, output, ok);
+                    if ok {
+                        self.refresh_due = true;
+                        let text = match address {
+                            Some(address) => format!("已切到 Wi-Fi：{address}"),
+                            None => "已切到 Wi-Fi".to_string(),
+                        };
+                        self.notice(text, false);
+                    } else {
+                        self.notice(format!("切换 Wi-Fi 失败：{reason}"), true);
+                    }
+                }
                 Msg::Line { id, line } => {
                     if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
                         if !task.output.is_empty() {
@@ -1497,42 +1524,95 @@ impl AdbTools {
         );
     }
 
-    /// 把设备切到 Wi-Fi：先开 5555 端口，再读 IP 并连接。
-    fn switch_to_wifi(&mut self, serial: &str) {
+    /// 把设备切到 Wi-Fi：先开 5555 端口，成功后取 IP 与端口，再 connect。
+    ///
+    /// 顺序固定，不走「端口已开就跳过 tcpip」的近道：`tcpip` 会重启手机端 adbd，
+    /// 无线设备原来那条 transport 也随之失效，所以 IP 不能再从那上面读回来 ——
+    /// 无线设备的 IP 本来就在 serial 里，mDNS 设备从扫描结果里取，只有 USB 设备
+    /// 才需要等 adbd 起来后跑 shell。
+    fn switch_to_wifi(&mut self, device: &Device) {
+        let serial = device.serial.clone();
         let id = self.push_task(format!("adb -s {serial} <切换到 Wi-Fi>"));
+        // tcpip 之后还能用的线索，进线程前先算好：
+        //   - serial 就是 `ip:port` → IP 直接取 host；
+        //   - serial 是 mDNS 服务名 → 从 mDNS 列表里查它现在的 `ip:port`；
+        //   - USB 设备 → 都没有，等 adbd 起来后跑 shell 读。
+        let known_host = match split_host_port(&serial) {
+            Some((host, _)) => Some(host),
+            None => mdns_address_of(&serial, &self.mdns)
+                .and_then(split_host_port)
+                .map(|(host, _)| host),
+        };
         let adb = self.adb.clone();
-        let serial = serial.to_string();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
             let mut lines = Vec::new();
-            let tcpip = adb.tcpip(&serial);
+            // 一、开端口。失败就直接收工，别拿一条没开成端口的设备继续往下试。
             lines.push(format!("$ adb -s {serial} tcpip 5555"));
+            let tcpip = adb.tcpip(&serial);
             lines.push(tcpip.text());
-            thread::sleep(Duration::from_secs(2));
-            match adb.ip_address(&serial) {
-                Some(ip) => {
-                    let address = format!("{ip}:5555");
-                    lines.push(format!("$ adb connect {address}"));
-                    let connect = adb.connect(&address);
-                    lines.push(connect.text());
-                    let ok = connect.text().to_lowercase().contains("connected to");
-                    let _ = tx.send(Msg::Done {
-                        id,
-                        output: lines.join("\n"),
-                        ok,
-                    });
+            if tcpip.failed() {
+                let reason = first_line(&tcpip.text(), "adb tcpip 失败");
+                report_wifi(&tx, &waker, id, lines, None, reason);
+                return;
+            }
+            // 二、取 IP。
+            let ip = match known_host {
+                Some(host) => {
+                    lines.push(format!("IP（取自设备地址）：{host}"));
+                    Some(host)
                 }
                 None => {
-                    lines.push("没有读到 wlan0 的 IP，确认手机和电脑在同一网络".to_string());
-                    let _ = tx.send(Msg::Done {
-                        id,
-                        output: lines.join("\n"),
-                        ok: false,
-                    });
+                    // adbd 刚重启完可能还没起来，读不到就隔 500ms 再试，最多 5 次。
+                    let mut found = None;
+                    for _ in 0..5 {
+                        thread::sleep(Duration::from_millis(500));
+                        if let Some(ip) = adb.ip_address(&serial) {
+                            found = Some(ip);
+                            break;
+                        }
+                    }
+                    match &found {
+                        Some(ip) => lines.push(format!("IP：{ip}")),
+                        None => lines
+                            .push("没有读到 wlan0 的 IP，确认手机和电脑在同一网络".to_string()),
+                    }
+                    found
+                }
+            };
+            let Some(ip) = ip else {
+                let reason = "没有读到 Wi-Fi IP，确认手机已连上 Wi-Fi".to_string();
+                report_wifi(&tx, &waker, id, lines, None, reason);
+                return;
+            };
+            // 三、取端口：读不到 getprop 就按 tcpip 刚设的 5555。
+            let port = adb.tcpip_port(&serial).unwrap_or(5555);
+            lines.push(format!("端口：{port}"));
+            let address = format!("{ip}:{port}");
+            // 四、连接：adbd 重启到重新监听要几百毫秒到几秒，connect 多试几次。
+            let mut last = String::new();
+            let mut ok = false;
+            for attempt in 0..8 {
+                if attempt > 0 {
+                    thread::sleep(Duration::from_millis(700));
+                }
+                last = adb.connect(&address).text();
+                if adb::connect_succeeded(&last) {
+                    ok = true;
+                    break;
                 }
             }
-            if let Some(waker) = &waker {
-                waker.wake();
+            lines.push(format!("$ adb connect {address}"));
+            lines.push(last.clone());
+            if ok {
+                lines.push(format!("已切到 Wi-Fi：{address}"));
+                report_wifi(&tx, &waker, id, lines, Some(address), String::new());
+            } else {
+                let reason = first_line(
+                    &last,
+                    format!("连不上 {address}，确认电脑和手机在同一网段"),
+                );
+                report_wifi(&tx, &waker, id, lines, None, reason);
             }
         });
     }
@@ -2551,11 +2631,11 @@ impl AdbTools {
                         .button("Wi-Fi")
                         .ghost()
                         .small()
-                        .tooltip("开启端口并连接到当前 Wi-Fi")
+                        .tooltip("重开 5555 端口并连接到当前 Wi-Fi")
                         .clicked()
                     {
                         acted.set(true);
-                        self.switch_to_wifi(&serial);
+                        self.switch_to_wifi(device);
                     }
                 }
                 if online
@@ -4947,6 +5027,40 @@ fn split_host_port(serial: &str) -> Option<(String, String)> {
         Ok(number) if (1..=65535).contains(&number) => Some((host.to_string(), port.to_string())),
         _ => None,
     }
+}
+
+/// 切 Wi-Fi 后台线程收尾：把整段输出写进 Output 区任务，顺手带回 toast 要用的东西。
+///
+/// 成功时 `address` 是 `ip:port`，失败时 `reason` 是「卡在哪一步」的一句话
+/// （取输出第一行，没内容才用兜底文案），界面上直接弹右上角 toast。
+fn report_wifi(
+    tx: &Sender<Msg>,
+    waker: &Option<Waker>,
+    id: u64,
+    lines: Vec<String>,
+    address: Option<String>,
+    reason: String,
+) {
+    let ok = address.is_some();
+    let _ = tx.send(Msg::WifiDone {
+        id,
+        output: lines.join("\n"),
+        ok,
+        address,
+        reason,
+    });
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+/// 一段 adb 输出里最能代表结果的一句话：第一行非空内容，整段为空才用兜底文案。
+fn first_line(text: &str, fallback: impl Into<String>) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| fallback.into())
 }
 
 /// 太长的命令在列表里截一下，尾巴用 `…`，完整内容靠 tooltip。

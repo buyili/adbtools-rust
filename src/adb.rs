@@ -424,22 +424,42 @@ settings get secure android_id";
     }
 
     /// 打开无线调试端口。
+    ///
+    /// tcpip 会让手机端 adbd 重启，命令本身通常几秒内就回来，但 server 卡死时会一直挂着，
+    /// 所以这里带超时。
     pub fn tcpip(&self, serial: &str) -> Out {
-        self.run(&["-s", serial, "tcpip", "5555"])
+        self.run_timeout(&["-s", serial, "tcpip", "5555"], Duration::from_secs(20))
     }
 
-    /// 设备上已经开启的 adb 网络端口。
+    /// 设备上正在监听的 adb 网络端口（`service.adb.tcp.port`）。
+    ///
+    /// tcpip 刚执行完时 adbd 还在重启，这次读可能拿到空值；调用方拿到 `None` 就按
+    /// `tcpip 5555` 里那个端口回落，不当作失败。
+    pub fn tcpip_port(&self, serial: &str) -> Option<u16> {
+        let out = self.run_timeout(
+            &["-s", serial, "shell", "getprop", "service.adb.tcp.port"],
+            Duration::from_secs(8),
+        );
+        port_from_getprop(&out.text())
+    }
+
     /// 设备的 Wi-Fi 地址。
+    ///
+    /// 先按惯例读 `wlan0`；少数机型网卡不叫这个名字（读出来是空的），再退回整表里挑
+    /// 第一个非回环 IPv4。
     pub fn ip_address(&self, serial: &str) -> Option<String> {
-        let out = self.shell(serial, "ip addr show wlan0");
-        let text = out.stdout;
-        let start = text.find("inet ")? + "inet ".len();
-        let rest = &text[start..];
-        let end = rest
-            .find(|c: char| c == '/' || c.is_whitespace())
-            .unwrap_or(rest.len());
-        let ip = rest[..end].trim();
-        (!ip.is_empty() && ip.contains('.')).then(|| ip.to_string())
+        let wlan0 = self.run_timeout(
+            &["-s", serial, "shell", "ip", "addr", "show", "wlan0"],
+            Duration::from_secs(10),
+        );
+        if let Some(ip) = ipv4_from_addr_output(&wlan0.text()) {
+            return Some(ip);
+        }
+        let all = self.run_timeout(
+            &["-s", serial, "shell", "ip", "-f", "inet", "addr", "show"],
+            Duration::from_secs(10),
+        );
+        ipv4_from_addr_output(&all.text())
     }
 
     /// 启动 Shizuku（按版本选择 start.sh 还是 libshizuku.so）。
@@ -978,6 +998,57 @@ pub struct PairOutcome {
     pub serial: Option<String>,
 }
 
+/// 从 `ip addr` 的输出里挑一个 IPv4。
+///
+/// 一行形如 `    inet 192.168.1.116/24 brd ... scope global wlan0`：只认 `inet ` 开头的行，
+/// `inet6` 天然不匹配；跳过回环，剩下的必须是纯 IPv4 字面量（带冒号的才是 IPv6）。
+fn ipv4_from_addr_output(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("inet ") else {
+            continue;
+        };
+        let ip = rest.split('/').next().unwrap_or(rest).trim();
+        if ip.is_empty() || ip.starts_with("127.") {
+            continue;
+        }
+        if ip.split('.').count() != 4
+            || !ip
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.')
+        {
+            continue;
+        }
+        return Some(ip.to_string());
+    }
+    None
+}
+
+/// `getprop service.adb.tcp.port` 的输出里读端口。
+///
+/// 空值（端口没开）和报错行都当没读到，交给调用方回落 `tcpip 5555`。
+fn port_from_getprop(text: &str) -> Option<u16> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    if !line.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match line.parse::<u16>() {
+        Ok(port) if port > 0 => Some(port),
+        _ => None,
+    }
+}
+
+/// `adb connect` 的输出算不算连上了。
+///
+/// 成功是 `connected to 1.2.3.4:5555` / `already connected to ...`；失败是
+/// `failed to connect to ...` / `cannot connect to ...`，光看「有 connect 字样」会误判。
+pub fn connect_succeeded(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("connected to")
+        && !lower.contains("failed")
+        && !lower.contains("cannot")
+        && !lower.contains("unable")
+}
+
 #[derive(Debug, Clone)]
 pub struct MdnsService {
     pub kind: String,
@@ -1508,6 +1579,78 @@ mod failed_tests {
     #[test]
     fn error_inside_text_is_ignored() {
         assert!(!out("some error: but not at line start", "", true).failed());
+    }
+}
+
+#[cfg(test)]
+mod wifi_tests {
+    use super::{connect_succeeded, ipv4_from_addr_output, port_from_getprop};
+
+    /// 真机 `ip addr show wlan0` 的典型输出：IPv4 和 IPv6 各一行。
+    #[test]
+    fn ipv4_is_taken_from_the_inet_line() {
+        let text = "2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP\n\
+                    \x20   link/ether 8c:aa:b5:00:11:22 brd ff:ff:ff:ff:ff:ff\n\
+                    \x20   inet 192.168.1.116/24 brd 192.168.1.255 scope global wlan0\n\
+                    \x20   inet6 fe80::1234:5678:9abc:def0/64 scope link\n";
+        assert_eq!(ipv4_from_addr_output(text).as_deref(), Some("192.168.1.116"));
+    }
+
+    /// 只有 IPv6（`inet6`）时不认；回环也跳过，别把 127.0.0.1 当设备地址。
+    #[test]
+    fn ipv4_ignores_inet6_and_loopback() {
+        let text = "1: lo: <LOOPBACK,UP>\n    inet 127.0.0.1/8 scope host lo\n\
+                    2: wlan0: <UP>\n    inet6 fe80::1/64 scope link\n";
+        assert_eq!(ipv4_from_addr_output(text), None);
+    }
+
+    /// `wlan0` 读不到时回退的整表里可能还有 `lo`，要挑第一个非回环的 IPv4。
+    #[test]
+    fn ipv4_falls_back_to_the_first_real_interface() {
+        let text = "1: lo: <LOOPBACK,UP>\n    inet 127.0.0.1/8 scope host lo\n\
+                    3: wlan1: <UP>\n    inet 10.0.0.23/24 brd 10.0.0.255 scope global wlan1\n";
+        assert_eq!(ipv4_from_addr_output(text).as_deref(), Some("10.0.0.23"));
+    }
+
+    /// adb 自己报错（设备掉线、没权限）时不能从错误文案里抠出数字当 IP。
+    #[test]
+    fn ipv4_rejects_error_output() {
+        assert_eq!(
+            ipv4_from_addr_output("adb: error: device '192.168.1.116:5555' not found"),
+            None
+        );
+        assert_eq!(ipv4_from_addr_output(""), None);
+    }
+
+    #[test]
+    fn tcpip_port_reads_the_property() {
+        assert_eq!(port_from_getprop("5555\n"), Some(5555));
+        assert_eq!(port_from_getprop("\r\n5037\r\n"), Some(5037));
+    }
+
+    /// 端口没开时 getprop 回空行，报错行同样不算端口 —— 调用方按 5555 回落。
+    #[test]
+    fn tcpip_port_is_none_when_empty_or_broken() {
+        assert_eq!(port_from_getprop(""), None);
+        assert_eq!(port_from_getprop("\n"), None);
+        assert_eq!(port_from_getprop("0"), None);
+        assert_eq!(
+            port_from_getprop("error: device '192.168.1.116:5555' not found"),
+            None
+        );
+        assert_eq!(port_from_getprop("99999"), None);
+    }
+
+    /// `already connected` 也是成功；光看「connect 字样」会把 failed 当成连上了。
+    #[test]
+    fn connect_result_is_judged_by_its_wording() {
+        assert!(connect_succeeded("connected to 192.168.1.116:5555"));
+        assert!(connect_succeeded("already connected to 192.168.1.116:5555"));
+        assert!(!connect_succeeded(
+            "failed to connect to '192.168.1.116:5555': Connection refused"
+        ));
+        assert!(!connect_succeeded("cannot connect to 192.168.1.116:5555: No route"));
+        assert!(!connect_succeeded("unable to connect to 192.168.1.116:5555"));
     }
 }
 

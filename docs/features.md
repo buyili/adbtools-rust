@@ -66,7 +66,7 @@
 | 直连 | 顶部两个输入框（地址、端口），回车或 `Connect` 走 `adb connect ip:port`；端口留空默认 5555 | `app::connect_from_input`、`app::target_address` |
 | Save | 把手填的地址写进历史记录（只有地址，没有机型信息） | `app::save_current_input` |
 | TCP/IP | 行内 `TCP/IP` 按钮对任何在线设备都可点，执行 `adb tcpip 5555` | `app::run_tcpip`、`adb::Adb::tcpip` |
-| 切 Wi-Fi | `Wi-Fi` 按钮：`tcpip 5555` → 等 2 秒 → 读 `ip addr show wlan0` 的 IPv4 → `adb connect ip:5555`；读不到 IP 时给出「确认同一网络」的提示 | `app::switch_to_wifi`、`adb::Adb::ip_address` |
+| 切 Wi-Fi | `Wi-Fi` 按钮，顺序固定：`tcpip 5555`（20 秒超时，失败直接把 stderr 首行报出来收工）→ 成功后取 IP 与端口 → `adb connect ip:port`（最多 8 次 × 700ms，`already connected` 也算成功）。IP 取法按设备类型分：无线设备的 serial 本身就是 `ip:port`，IP 直接取 host，不再走已被 tcpip 重启掉的那条 transport；mDNS 设备从扫描结果里查地址；只有 USB 设备才轮询 `ip addr show wlan0`（回退 `ip -f inet addr show`，最多 5 次 × 500ms）。端口读 `getprop service.adb.tcp.port`，读不到回落 5555。成功弹右上角 toast 并立刻刷新设备列表，失败提示卡在哪一步 | `app::switch_to_wifi`、`app::Msg::WifiDone`、`adb::{tcpip,tcpip_port,ip_address,connect_succeeded}` |
 | 断开 | 红色断链按钮，`adb disconnect <serial>`；只对网络设备显示，历史 / mDNS 行不显示；掉线（offline）的无线设备仍保留，先断开再重连是常规操作 | `app::disconnect_device` |
 | 历史设备 | 连上过的设备落盘，列表里一行一个：`Connect` 重连、`↗` 把 IP 与端口填回顶部两个框（光标落 IP 末尾）、垃圾桶删除；标题下写明「历史记录只保存地址」 | `app::history_view`、`app::remove_history`、`app::split_host_port` |
 | mDNS 扫描 | `adb mdns services` 自动扫：正常间隔可在「设置」对话框里改（默认 30 秒，范围 10–300 秒，落盘 `mdns.intervalSecs`），连续失败两次退到 5 分钟一次，成功即复位；右上角按钮手动重扫，不受退避限制；扫描期间按钮置灰、标题右侧显示「扫描中…」 | `app::scan_mdns`、`app::scan_interval`、`app::MDNS_INTERVAL_OPTIONS`、`adb::Adb::mdns` |
@@ -256,11 +256,11 @@
 
 ## 16. 自测覆盖
 
-`cargo test` 共 85 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
+`cargo test` 共 92 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
-| `adb.rs` | 49 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、mDNS 条目 TCP 探活（本地监听端口算通、端口 1 与不可解析地址算不通）、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、运行中 server 的 exe 进候选（排位、与随包合并不重复、没有 server 时不多出空行）、`netstat -ano` 取监听 PID（只认 LISTENING / 不串端口）、PATH 多 adb、server 端点环境变量；另有 1 条 `#[ignore]` 的真机探测（顺带断言 server 的 exe 在候选里且带「运行中的 server」标签） |
+| `adb.rs` | 56 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、mDNS 条目 TCP 探活（本地监听端口算通、端口 1 与不可解析地址算不通）、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、运行中 server 的 exe 进候选（排位、与随包合并不重复、没有 server 时不多出空行）、`netstat -ano` 取监听 PID（只认 LISTENING / 不串端口）、PATH 多 adb、server 端点环境变量、切 Wi-Fi 的解析（`ip addr` 里取 IPv4 并跳过 `inet6` 与回环、`getprop service.adb.tcp.port` 读端口含空值/报错/超范围、`adb connect` 输出判定把 `already connected` 算成功而 `failed/cannot/unable` 算失败）；另有 1 条 `#[ignore]` 的真机探测（顺带断言 server 的 exe 在候选里且带「运行中的 server」标签） |
 | `app.rs` | 17 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定、投屏 `-s` 选取（无空格原样、带 ` (2)` 换成 mDNS 里的 `ip:port`、实例名归一后也能对上、地址缺失或实例名为空时判为不可用） |
 | `autocomplete.rs` | 4 | 数据集完整读取、待补类型判定、建议与填入、空输入无建议 |
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |
