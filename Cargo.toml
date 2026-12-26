@@ -1,6 +1,6 @@
 [package]
 name = "adbtools-rust"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2021"
 description = "ADB / Scrcpy GUI for Android developers, written in Rust with CPUI"
 authors = ["buyili"]

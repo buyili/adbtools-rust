@@ -1,6 +1,6 @@
 # 功能清单
 
-按模块清点 v1.0.8 已有的能力，每条写清「规则 / 实现要点 / 代码位置」。使用方式看 [README](../README.md)，产物与发版看 [packaging.md](packaging.md)。
+按模块清点 v1.0.9 已有的能力，每条写清「规则 / 实现要点 / 代码位置」。使用方式看 [README](../README.md)，产物与发版看 [packaging.md](packaging.md)。
 
 位置只写到函数名、不写行号：代码会动，函数名相对稳定。
 
@@ -44,6 +44,7 @@
 | 功能点 | 规则与实现要点 | 位置 |
 | --- | --- | --- |
 | 自动刷新 | 每 10 秒轮询一次；点 `Devices` 右侧刷新按钮是显式刷新，会额外在输出区留一条 `adb devices -l` | `app::tick`、`app::refresh` |
+| 轮询超时与重试 | `adb devices -l` 单次超时 6 秒，超时直接 kill 子进程并在失败文案里写明是哪条命令、等了多久；只对「server 没起来 / 起来了就死 / 握手读不到 OKAY」这类瞬时故障隔 300ms 重试一次，设备不在、参数错这类真失败原样返回，不循环重试（以前 adb server 卡死会永久停在刷新中） | `adb::Adb::run_timeout`、`adb::Adb::run_retry`、`adb::is_transient`、`adb::DEVICES_TIMEOUT` |
 | 设备解析 | `adb devices -l` 按行解析，状态映射 `device` / `offline` / `unauthorized` / 其它 | `adb::parse_devices`、`model::DevState` |
 | USB / 无线判定 | serial 里带 `:` 视为网络设备，行首图标分别是 USB / Wi-Fi | `app::device_row` |
 | 属性补全 | 一台设备一次 `shell` 往返读 7 项：`ro.product.brand`、`ro.product.marketname`、`ro.product.model`、`ro.serialno`、`ro.boot.serialno`、`adb_tools_device_name`、`android_id` | `adb::Adb::enrich` |
@@ -217,7 +218,7 @@
 | 功能点 | 规则与实现要点 | 位置 |
 | --- | --- | --- |
 | 文件 | `%APPDATA%\adbtools-rust\settings.ini`，首次运行自动生成；纯文本可直接改 | `store::config_path` |
-| 键 | `theme`、`scrcpy.bitrate`、`scrcpy.turnScreenOff`、`scrcpy.showTouches`、`scrcpy.stayAwake`、`window.closeToTray`、`update.autoCheck`、`update.lastCheck`、`tool.adb`、`tool.scrcpy`、`alias=`、`device=` | `store::serialize`、`store::parse` |
+| 键 | `theme`、`scrcpy.bitrate`、`scrcpy.turnScreenOff`、`scrcpy.showTouches`、`scrcpy.stayAwake`、`window.closeToTray`、`mdns.intervalSecs`、`update.autoCheck`、`update.lastCheck`、`tool.adb`、`tool.scrcpy`、`alias=`、`device=` | `store::serialize`、`store::parse` |
 | 转义 | `%` → `%25`、`\t` → `%09`、`\n` → `%0A`、`\r` → `%0D` | `store::{escape,unescape}` |
 | 原子写 | 先写 `.tmp` 再 `rename`，写崩不留坏配置 | `store::save` |
 | 历史记录 | `device=` 后 8 个 TAB 分隔字段：serial、硬件号、product、model、device、brand、marketname、last_seen；字段不足 8 个或 serial 为空就丢弃 | `store::parse` |

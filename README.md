@@ -20,7 +20,7 @@
 - **adb 环境检测**：顶栏「环境」里自动探一遍 —— 当前用的 adb（路径 + 版本 `1.0.41 · 35.0.2`）、正在运行的 server（版本、端口、`server-status` 里报的 exe 路径、USB / mDNS 后端），以及 PATH、随包 `tools`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 里所有 adb 的版本清单（同一文件多来源合并成一行）。候选列表单选，点了就切换执行命令用的 adb（写 `tool.adb`，重启后仍生效），「自动」则回到原查找顺序。探测只跑 `adb version`，server 先探端口再问版本，检测本身不会拉起或重启 server
 - **其它**：Shizuku / Brevent 启动、设备重命名、System/Light/Dark 主题（原生标题栏一起跟随）、窗口与 exe 图标、输出记录可清空；主界面左右两栏按可用宽度 6:4 加权分配，全屏时等比放大，缩到最小宽度也不会溢出
 - **资源管理器右键菜单**：顶栏「右键菜单」按钮（图标随状态：已注册是勾、没装是加号）管 Windows Shell 的「使用 ADBTools (Rust) 打开」—— 注册在 `HKCU\Software\Classes\*\shell\ADBToolsRust`（对任意文件生效，不需要管理员），`command` 里留 `%1`，点一下就把文件带进待安装列表。菜单图标写成菜单项下的 `Icon` **命名值**（`"<exe>",0`），不是子键 —— Win11 的 Explorer 不再回退去读子键；对话框里显示当前构建、注册表里真实的菜单名和 `EXE 路径`，exe 换了位置或文案和当前 build 不一致就提示「更新」。Debug / Release 用不同 key（`ADBToolsRust_Debug` / `ADBToolsRust`），两份能共存，也和 Flutter 版的 `ADBTools` 各装各的
-- **在线更新**：About 里查 GitHub 上的最新 Release（`api.github.com/repos/buyili/adbtools-rust/releases/latest`），比版本号发现新版就摊开说明，点「下载并安装」把 `*-setup.exe` 下到 `%TEMP%\adbtools-rust-update\`，用 Release 资产自带的 `digest` 做 SHA256 校验，校验通过才给「退出并安装」——走 `ShellExecute(..., "runas")` 弹 UAC 拉起 NSIS 向导，然后本进程退出，否则安装包换不掉 exe。下载中途能取消（curl 被掐掉、半截文件删掉），换页/关框不影响下载；发现新版本时顶栏「环境」左边多一个 `↑ v1.0.8` 小徽标。启动时自动查一次、一天最多一次（`update.autoCheck=0` 关掉），HTTP 走系统自带的 `curl.exe`，没引 HTTP 库
+- **在线更新**：About 里查 GitHub 上的最新 Release（`api.github.com/repos/buyili/adbtools-rust/releases/latest`），比版本号发现新版就摊开说明，点「下载并安装」把 `*-setup.exe` 下到 `%TEMP%\adbtools-rust-update\`，用 Release 资产自带的 `digest` 做 SHA256 校验，校验通过才给「退出并安装」——走 `ShellExecute(..., "runas")` 弹 UAC 拉起 NSIS 向导，然后本进程退出，否则安装包换不掉 exe。下载中途能取消（curl 被掐掉、半截文件删掉），换页/关框不影响下载；发现新版本时顶栏「环境」左边多一个 `↑ v1.0.9` 小徽标。启动时自动查一次、一天最多一次（`update.autoCheck=0` 关掉），HTTP 走系统自带的 `curl.exe`，没引 HTTP 库
 - **单实例**：再从右键菜单打开第二个文件时，新进程把路径转给已在跑的窗口（`127.0.0.1:6765/6766`）后自己退出，老窗口被拉到前台、文件直接入列。端口和 Flutter 版的 6665/6666 是分开的，两个版本可以同时开，互不抢文件
 - **Debug / Release 区分**：Debug 构建顶栏版本号后面挂一个橙边「Debug」小徽标，窗口标题是 `ADB Tools — Debug`（Release 就是 `ADB Tools`，不带标记），托盘悬停提示和 About 也跟着带；About 里还写了单实例端口和当前 exe 路径，方便确认右键打开的文件进了哪个进程。两版同时开时任务栏上是两个图标，不会合并
 - **托盘**：点窗口的关闭按钮不退出，而是把窗口藏到托盘（图标在通知区的溢出栏里）。托盘图标左键单击唤回窗口并强制刷新一次设备 / mDNS，右键出「打开主窗口 / 退出」；真要退出走托盘菜单的「退出」或顶栏右上角那个电源图标按钮。开关在顶栏「设置」对话框里（「关闭窗口」一节，`settings.ini` 的 `window.closeToTray=1`），关掉后关闭按钮恢复成直接退出。窗口藏在托盘时，从资源管理器右键再打开一个文件也会把它叫回来
@@ -61,7 +61,7 @@ pwsh -File scripts\make-icon.ps1
 pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 ```
 
-产物名带版本（版本号取自 `Cargo.toml`）：`adbtools-rust-1.0.8-x86_64-pc-windows-msvc.zip` 带 `.sha256`，绿色版同时解到 `dist\adbtools-rust-1.0.8\` 直接能跑。想自己跑裸 dist 命令就是 `dist build --artifacts=local`，产物在 `target\distrib\`，但那边的名字不带版本。
+产物名带版本（版本号取自 `Cargo.toml`）：`adbtools-rust-1.0.9-x86_64-pc-windows-msvc.zip` 带 `.sha256`，绿色版同时解到 `dist\adbtools-rust-1.0.9\` 直接能跑。想自己跑裸 dist 命令就是 `dist build --artifacts=local`，产物在 `target\distrib\`，但那边的名字不带版本。
 
 本机还要装 NSIS 3 才能出 setup.exe（`winget install --id NSIS.NSIS -e`）；没装时脚本会警告并跳过，只出 zip，也可以 `-SkipInstaller` 明确跳过。
 
@@ -70,7 +70,7 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 | 产物 | 结构 |
 | --- | --- |
 | `adbtools-rust-x86_64-pc-windows-msvc.zip` | 绿色版：`adbtools-rust.exe` + `tools\` + `README.md` 同层解压即用（约 20 MB） |
-| `adbtools-rust-1.0.8-x64-setup.exe` | 安装版（NSIS）：一个文件装完 exe + tools，装到 `%ProgramFiles%\adbtools-rust\bin\`；开始菜单、卸载；「加入系统 PATH」默认不勾选；`/S /D=<目录>` 静默安装，加 `/ADDPATH` 才写 PATH；升级时组件页可勾「保留现有的 adb / scrcpy」（静默 `/KEEPTOOLS`），手动换过的 adb 不被覆盖 |
+| `adbtools-rust-1.0.9-x64-setup.exe` | 安装版（NSIS）：一个文件装完 exe + tools，装到 `%ProgramFiles%\adbtools-rust\bin\`；开始菜单、卸载；「加入系统 PATH」默认不勾选；`/S /D=<目录>` 静默安装，加 `/ADDPATH` 才写 PATH；升级时组件页可勾「保留现有的 adb / scrcpy」（静默 `/KEEPTOOLS`），手动换过的 adb 不被覆盖 |
 
 ```text
 %ProgramFiles%\adbtools-rust\bin\
@@ -97,6 +97,7 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 | `scrcpy.turnScreenOff` / `showTouches` / `stayAwake` | 三个投屏开关 |
 | `tool.adb` / `tool.scrcpy` | 手动指定可执行文件路径 |
 | `window.closeToTray` | `1` / `0`，点关闭按钮时隐藏到托盘（默认 `1`） |
+| `mdns.intervalSecs` | mDNS 自动扫描间隔，秒（默认 `30`，钳到 10–300；「设置」里的下拉就是改这一项） |
 | `update.autoCheck` | `1` / `0`，启动时是否自动检查更新（默认开，一天最多一次） |
 | `update.lastCheck` | 上次检查的毫秒时间戳，用来算「一天一次」的节流 |
 | `alias=<key>` | 设备别名 |
