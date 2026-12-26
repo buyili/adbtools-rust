@@ -161,7 +161,7 @@
 | 更新徽标 | 有新版本 `↑ vX`、安装包已就绪同样出徽标，点了打开 About | `app::update_badge` |
 | 环境按钮 | 状态直接写在这条按钮上：都正常是 `环境`（终端图标，跟其它入口同色）；缺 scrcpy 变黄并改写成 `scrcpy 未找到`，缺 adb 变红并改写成 `找不到 adb`（硬故障优先）。adb / scrcpy 路径和版本只在 tooltip 与环境对话框里，顶栏不再单独出行内红黄字，行宽不会左右跳 | `app::env_chip` |
 | 告警着色方式 | ghost 按钮的文字色取 `theme.foreground`，故障态用 `ui.with_theme` 只在这个控件的作用域里替换 `foreground`，图标和文案一起变色，不额外挂状态点 | `app::env_chip` |
-| adb 环境检测 | 打开对话框就自动在后台探一遍：当前使用的 adb 路径 + 版本（`1.0.41 · 35.0.2`）、正在运行的 server 版本/端点/`server-status` 里报的 exe 路径、`USB 后端 · mDNS 后端 · mdns_enabled`；候选来源按「当前使用 → 运行中的 server → 随包 → 手动指定 → PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT`」去重合并，来源标签写在第二行。server 自己的那条 exe 也是候选（标「运行中的 server」），它不在 PATH / 随包里时也能在列表里看到并切过去；文件已删的不塞进列表，只在上面那行「server 程序 …」里留着 | `adb::probe_env`、`adb::candidates`、`app::detect_adb_env` |
+| adb 环境检测 | 打开对话框就自动在后台探一遍：当前使用的 adb 路径 + 版本（`1.0.41 · 37.0.3`）、正在运行的 server 版本/端点/`server-status` 里报的 exe 路径、`USB 后端 · mDNS 后端 · mdns_enabled`；候选来源按「当前使用 → 运行中的 server → 随包 → 手动指定 → PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT`」去重合并，来源标签写在第二行。server 自己的那条 exe 也是候选（标「运行中的 server」），它不在 PATH / 随包里时也能在列表里看到并切过去；文件已删的不塞进列表，只在上面那行「server 程序 …」里留着 | `adb::probe_env`、`adb::candidates`、`app::detect_adb_env` |
 | 检测不拉起 server | 先用 `TcpStream::connect_timeout` 探 `127.0.0.1:5037`（`ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` 优先），端口不通直接判「未运行」；通了才跑 `adb server-status`。server 先探、候选后跑（`server-status` 的 exe 要进候选），候选只跑 `adb version`，不碰 server，否则不同版本的客户端会把 server 杀掉重启。34 及更老的 server 不回 `executable_absolute_path`，用 `netstat -ano` 找到监听该端口的 PID、再 `powershell (Get-Process -Id N).Path` 反查 exe，失败就安静放弃 | `adb::probe_server`、`adb::server_target_from`、`adb::{server_exe_from_port,parse_listener_pid,run_capture}` |
 | 切换 adb | 候选列表单选，点了就写 `settings.ini` 的 `tool.adb`、重建 `Adb`、toast 提示、重新检测并刷新设备；「自动」= 清空 `tool.adb` 回到原查找顺序。版本对不上时提示下一条命令会重启 server（无线连接要重连）。探测失败的候选（不是 adb / 没权限）置灰不可选 | `app::use_adb`、`app::dialogs`（`env`） |
 | 环境对话框 | 其余：scrcpy 路径可选中复制、`Close` / `重新检测`（重解析工具 + 重探测，不关框） | `app::dialogs`（`env`） |
@@ -232,7 +232,7 @@
 | 查找顺序 | 配置里的显式路径 → 程序所在目录 → 编译时工程目录 → 当前工作目录 → `PATH` | `app::resolve_tool` |
 | 两种布局 | 每个根目录先试 `<root>\tools\<subdir>\<exe>`（绿色版、修过 `SetOutPath` 的 setup.exe），试不到再试 `<root>\<subdir>\<exe>`（1.0.3 及以前的安装包把 `tools\` 铺平在 `bin\` 下） | `app::resolve_tool` |
 | PATH 扫描 | 只有一份实现 `adb::find_in_path`：环境检测要列全部同名文件，`app::which` 取第一个 | `adb::find_in_path`、`app::which` |
-| 版本解析 | `Android Debug Bridge version 1.0.41` + `Version 35.0.2-12147458`（34+）或 `Revision …`（老版），`Installed as` 一并留着；界面标签 `1.0.41 · 35.0.2` | `adb::parse_version`、`adb::AdbVersion` |
+| 版本解析 | `Android Debug Bridge version 1.0.41` + `Version 37.0.3-16887417`（34+）或 `Revision …`（老版），`Installed as` 一并留着；界面标签 `1.0.41 · 37.0.3` | `adb::parse_version`、`adb::AdbVersion` |
 | server-status 解析 | 值带引号、路径里的反斜杠被转义（`D:\\Program Files\\…`），解析时一起还原；35 起 `version` 是构建号（`35.0.2`），更老的是协议号（`1.0.41`），比较版本时两种都算 | `adb::parse_server_status`、`adb::unescape_status_value` |
 | 无黑框 | adb / reg / curl 全部 `CREATE_NO_WINDOW`；scrcpy 用 `CREATE_NO_WINDOW`（见第 5 节） | `adb::Adb::run`、`shell_menu::run_reg`、`update::hide_console`、`scrcpy::spawn` |
 | 大输出 | 带超时的运行必须边跑边读 stdout/stderr：Windows 匿名管道只有 64 KB，子进程写满会阻塞、永不退出（`dumpsys activity top` 就有 80 KB） | `adb::Adb::run_timeout`、`app::spawn_reader` |
