@@ -66,6 +66,7 @@
 | 直连 | 顶部两个输入框（地址、端口），回车或 `Connect` 走 `adb connect ip:port`；端口留空默认 5555 | `app::connect_from_input`、`app::target_address` |
 | Save | 把手填的地址写进历史记录（只有地址，没有机型信息） | `app::save_current_input` |
 | TCP/IP | 行内 `TCP/IP` 按钮对任何在线设备都可点，执行 `adb tcpip 5555` | `app::run_tcpip`、`adb::Adb::tcpip` |
+| 关闭 TCP/IP | 设备行「更多」菜单里的「关闭 TCP/IP」，执行 `adb -s <serial> usb`：adbd 退回 USB 模式、`service.adb.tcp.port` 置 -1，5555 端口随之关闭。点了就跑不弹确认框；走 Wi-Fi 连着的设备会立刻掉线（adbd 重启、那条 transport 失效），插回 USB 才能继续用。成功弹右上角 toast「已关闭 TCP/IP，adbd 已退回 USB 模式」并立刻刷新列表，失败把输出首行写进 toast；命令框的 `usb` 简写和 `adb usb` 走同一个动作，重跑照样可用 | `app::run_usb`、`app::Msg::UsbDone`、`adb::Adb::usb` |
 | 切 Wi-Fi | `Wi-Fi` 按钮，顺序固定：`tcpip 5555`（20 秒超时，失败直接把 stderr 首行报出来收工）→ 成功后取 IP 与端口 → `adb connect ip:port`（最多 8 次 × 700ms，`already connected` 也算成功）。IP 取法按设备类型分：无线设备的 serial 本身就是 `ip:port`，IP 直接取 host，不再走已被 tcpip 重启掉的那条 transport；mDNS 设备从扫描结果里查地址；只有 USB 设备才轮询 `ip addr show wlan0`（回退 `ip -f inet addr show`，最多 5 次 × 500ms）。端口读 `getprop service.adb.tcp.port`，读不到回落 5555。成功弹右上角 toast 并立刻刷新设备列表，失败提示卡在哪一步 | `app::switch_to_wifi`、`app::Msg::WifiDone`、`adb::{tcpip,tcpip_port,ip_address,connect_succeeded}` |
 | 断开 | 红色断链按钮，`adb disconnect <serial>`；只对网络设备显示，历史 / mDNS 行不显示；掉线（offline）的无线设备仍保留，先断开再重连是常规操作 | `app::disconnect_device` |
 | 历史设备 | 连上过的设备落盘，列表里一行一个：`Connect` 重连、`↗` 把 IP 与端口填回顶部两个框（光标落 IP 末尾）、垃圾桶删除；标题下写明「历史记录只保存地址」 | `app::history_view`、`app::remove_history`、`app::split_host_port` |
@@ -117,7 +118,7 @@
 
 | 功能点 | 规则与实现要点 | 位置 |
 | --- | --- | --- |
-| 命令解析 | `adb …` 补 `-s`；`shell …` → `adb -s <serial> shell <整段>`（整段原样交给手机 shell，管道与引号都能用）；`scrcpy …` → 投屏；`install <path>`、`push <path>`、`shizuku`、`brevent`、`tcpip` 各有专属动作；其余按 `adb -s <serial> shell <原文>` | `app::resolve_command`、`model::CmdAction` |
+| 命令解析 | `adb …` 补 `-s`；`adb usb` 与 `usb` 归到「关闭 TCP/IP」专属动作；`shell …` → `adb -s <serial> shell <整段>`（整段原样交给手机 shell，管道与引号都能用）；`scrcpy …` → 投屏；`install <path>`、`push <path>`、`shizuku`、`brevent`、`tcpip` 各有专属动作；其余按 `adb -s <serial> shell <原文>` | `app::resolve_command`、`model::CmdAction` |
 | 预览行 | 输入框下方实时显示这条命令最终会怎么跑 | `app::preview_text` |
 | 执行门控 | 必须先选设备才能 `Execute`（未选时按钮置灰）；空命令给 toast | `app::execute_command` |
 | 超时 | `install` / `push` 300 秒，其余 120 秒 | `app::execute_command` |
@@ -154,7 +155,7 @@
 | 重命名 | 写在手机 `settings` 的 `global adb_tools_device_name`，换电脑也能读回；内容 base64 编码避开空格与中文；本地 `settings.ini` 再缓存一份 alias | `app::rename_device`、`adb::Adb::set_alias`、`model::Config::set_alias` |
 | 启动 Shizuku | 先 `dumpsys package` 看是否安装；`versionCode < 1086` 走 `start.sh`，否则按 `legacyNativeLibraryDir` + `primaryCpuAbi` 执行 `libshizuku.so` | `adb::Adb::start_shizuku` |
 | 启动 Brevent | `sh /data/data/me.piebridge.brevent/brevent.sh` | `adb::Adb::start_brevent` |
-| 更多菜单 | 设备行 `+` 弹出「重命名设备 / 启动 Shizuku / 启动 Brevent」 | `app::device_row` |
+| 更多菜单 | 设备行 `+` 弹出「重命名设备 / 启动 Shizuku / 启动 Brevent / 关闭 TCP/IP」 | `app::device_row` |
 | 行内顺序 | 无线设置（`TCP/IP`、`Wi-Fi`）→ `Scrcpy` → 断开 → 更多，和 Flutter 版一致 | `app::device_row` |
 
 ## 9. 顶栏与对话框

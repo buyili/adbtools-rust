@@ -82,6 +82,13 @@ enum Msg {
         address: Option<String>,
         reason: String,
     },
+    /// 关闭 TCP/IP（`adb usb`）的结果：成功要让列表立刻刷新，`reason` 是失败时的一句话。
+    UsbDone {
+        id: u64,
+        output: String,
+        ok: bool,
+        reason: String,
+    },
     Line {
         id: u64,
         line: String,
@@ -1037,6 +1044,22 @@ impl AdbTools {
                         self.notice(format!("切换 Wi-Fi 失败：{reason}"), true);
                     }
                 }
+                Msg::UsbDone {
+                    id,
+                    output,
+                    ok,
+                    reason,
+                } => {
+                    self.finish_task(id, output, ok);
+                    if ok {
+                        // adbd 已经退回 USB 模式：无线那条 transport 随之失效，刷新后
+                        // 它会从设备列表里消失，USB 那条（如果插着线）会接手。
+                        self.refresh_due = true;
+                        self.notice("已关闭 TCP/IP，adbd 已退回 USB 模式", false);
+                    } else {
+                        self.notice(format!("关闭 TCP/IP 失败：{reason}"), true);
+                    }
+                }
                 Msg::Line { id, line } => {
                     if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
                         if !task.output.is_empty() {
@@ -1514,6 +1537,33 @@ impl AdbTools {
         )
     }
 
+    /// 关掉无线调试端口：`adb usb` 让 adbd 退回 USB 模式，5555 不再监听。
+    ///
+    /// 走独立回包（[`Msg::UsbDone`]）而不是通用 [`Msg::Done`]：成功后要立刻刷新列表并给一条
+    /// toast，和「断开」「切 Wi-Fi」的反馈保持一致；失败时也直接说清是哪一步不行。
+    fn run_usb(&mut self, serial: &str) -> u64 {
+        let id = self.push_task(format!("adb -s {serial} usb"));
+        let adb = self.adb.clone();
+        let serial = serial.to_string();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let out = adb.usb(&serial);
+            let text = out.text();
+            let ok = !out.failed();
+            let reason = first_line(&text, "adb usb 失败");
+            let _ = tx.send(Msg::UsbDone {
+                id,
+                output: text,
+                ok,
+                reason,
+            });
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        });
+        id
+    }
+
     /// 断掉一台网络设备；断开成功后 `Msg::Done` 会自动触发设备列表刷新。
     fn disconnect_device(&mut self, serial: &str) {
         let display = format!("adb disconnect {serial}");
@@ -1897,6 +1947,18 @@ impl AdbTools {
                     args.insert(0, serial.clone());
                     args.insert(0, "-s".to_string());
                 }
+                // `adb usb`（就是当前选中的这台）交给专属动作：成功要刷新列表并给 toast，
+                // 和行内「更多 → 关闭 TCP/IP」走同一条路。
+                if args.len() == 3
+                    && args[0] == "-s"
+                    && args[1] == serial
+                    && args[2].eq_ignore_ascii_case("usb")
+                {
+                    return Some(Resolved {
+                        display: format!("adb -s {serial} usb"),
+                        action: CmdAction::Usb,
+                    });
+                }
                 Resolved {
                     display: format!("adb {}", args.join(" ")),
                     action: CmdAction::Adb(args),
@@ -1946,6 +2008,10 @@ impl AdbTools {
             "tcpip" => Resolved {
                 display: format!("adb -s {serial} tcpip 5555"),
                 action: CmdAction::Tcpip,
+            },
+            "usb" => Resolved {
+                display: format!("adb -s {serial} usb"),
+                action: CmdAction::Usb,
             },
             _ => Resolved {
                 display: format!("adb -s {serial} shell {raw}"),
@@ -2051,10 +2117,14 @@ impl AdbTools {
                 let id = self.run_tcpip(&serial);
                 self.attach_rerun(id, rerun);
             }
+            CmdAction::Usb => {
+                let id = self.run_usb(&serial);
+                self.attach_rerun(id, rerun);
+            }
         }
     }
 
-    /// 给已经入列的任务补上重跑载荷（Shizuku / Brevent / tcpip 是先生成任务再拼命令的）。
+    /// 给已经入列的任务补上重跑载荷（Shizuku / Brevent / tcpip / usb 是先生成任务再拼命令的）。
     fn attach_rerun(&mut self, id: u64, rerun: Rerun) {
         if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
             task.rerun = Some(rerun);
@@ -2689,6 +2759,13 @@ impl AdbTools {
                         if ui.menu_item("启动 Brevent").clicked() {
                             acted.set(true);
                             self.run_brevent(&serial);
+                            ui.close_popover();
+                        }
+                        // 关掉 5555：adbd 退回 USB 模式。不弹确认框，结果看 Output 区与 toast；
+                        // 无线连着的设备这一下会直接掉线，是预期行为。
+                        if ui.menu_item("关闭 TCP/IP").clicked() {
+                            acted.set(true);
+                            self.run_usb(&serial);
                             ui.close_popover();
                         }
                     });

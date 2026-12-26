@@ -169,6 +169,8 @@ pub enum CmdAction {
     Shizuku,
     Brevent,
     Tcpip,
+    /// 关闭无线调试端口（`adb usb`），adbd 退回 USB 模式。
+    Usb,
 }
 
 /// 让一条已执行的命令能原样再来一遍。

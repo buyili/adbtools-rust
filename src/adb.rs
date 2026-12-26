@@ -431,6 +431,15 @@ settings get secure android_id";
         self.run_timeout(&["-s", serial, "tcpip", "5555"], Duration::from_secs(20))
     }
 
+    /// 关闭无线调试端口：`adb usb` 会把 `service.adb.tcp.port` 置回 -1，让手机端 adbd
+    /// 退回 USB 模式，5555 就不再监听了。
+    ///
+    /// 和 tcpip 一样会让手机端 adbd 重启，命令本身通常几秒内就回来，server 卡死时会一直挂着，
+    /// 所以同样带超时。
+    pub fn usb(&self, serial: &str) -> Out {
+        self.run_timeout(&["-s", serial, "usb"], Duration::from_secs(20))
+    }
+
     /// 设备上正在监听的 adb 网络端口（`service.adb.tcp.port`）。
     ///
     /// tcpip 刚执行完时 adbd 还在重启，这次读可能拿到空值；调用方拿到 `None` 就按
