@@ -42,7 +42,7 @@ jobs:
       TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: 从 tag 推出版本号
         id: ver
