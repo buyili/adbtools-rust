@@ -578,6 +578,8 @@ const DEFAULT_SERVER_PORT: u16 = 5037;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 /// 候选上限：病态 PATH 里可能有几十个同名文件，全跑一遍太慢。
 const MAX_CANDIDATES: usize = 12;
+/// 「正在跑 server 的那个 adb」的来源标签。
+const SERVER_ORIGIN: &str = "运行中的 server";
 
 /// 一个检测到的 adb 候选文件。
 #[derive(Debug, Clone)]
@@ -636,13 +638,26 @@ impl EnvReport {
 
 /// 找出这台机器上所有能当 adb 用的文件，按重要性排序。
 ///
-/// 顺序：当前使用 → 随包 → 手动指定 → PATH 各目录 → `ANDROID_HOME` → `ANDROID_SDK_ROOT`；
-/// 同一个文件（规范化路径相同）只留一行，来源合并成 `随包 · PATH` 这种标签。
-pub fn candidates(active: &str, bundled: Option<&str>, explicit: &str) -> Vec<Candidate> {
+/// 顺序：当前使用 → 运行中的 server → 随包 → 手动指定 → PATH 各目录 →
+/// `ANDROID_HOME` → `ANDROID_SDK_ROOT`；同一个文件（规范化路径相同）只留一行，
+/// 来源合并成 `随包 · PATH` 这种标签。
+///
+/// `server` 是正在运行的 adb server 报出来的 exe：它可能既不在 PATH 也不在
+/// 随包目录里（换过 adb 但 server 是老的那份起的），照样要能列出来、能切过去。
+pub fn candidates(
+    active: &str,
+    bundled: Option<&str>,
+    explicit: &str,
+    server: Option<&str>,
+) -> Vec<Candidate> {
     let mut raw: Vec<(String, String)> = Vec::new();
     let active = active.trim();
     if !active.is_empty() && !active.eq_ignore_ascii_case("adb") {
         raw.push((active.to_string(), "当前使用".to_string()));
+    }
+    // 排在「随包」前面：候选有条数上限，往后面塞容易被一堆 PATH 目录顶掉。
+    if let Some(server) = server.map(str::trim).filter(|path| !path.is_empty()) {
+        raw.push((server.to_string(), SERVER_ORIGIN.to_string()));
     }
     if let Some(bundled) = bundled {
         raw.push((bundled.to_string(), "随包".to_string()));
@@ -702,11 +717,6 @@ fn path_key(path: &str) -> String {
         .to_lowercase()
 }
 
-/// 两个路径是不是同一个文件（大小写、短路径、相对写法都算同一份）。
-pub fn same_file(left: &str, right: &str) -> bool {
-    !left.trim().is_empty() && path_key(left) == path_key(right)
-}
-
 /// PATH 里所有叫这个名字的可执行文件。`app::which` 只要第一个，检测要全部。
 pub fn find_in_path(name: &str) -> Vec<std::path::PathBuf> {
     let Some(path) = std::env::var_os("PATH") else {
@@ -738,10 +748,22 @@ fn find_in_path_var(path: &std::ffi::OsStr, name: &str) -> Vec<std::path::PathBu
 /// 跑一整轮检测：给每个候选读版本，再看一眼正在运行的 server。
 ///
 /// 只在「打开环境对话框 / 点重新检测」时调用，放在后台线程里跑。
+///
+/// server 先探：它报出来的 exe 要作为候选一起列出来，否则「server 是老的那份起的、
+/// 文件又不在 PATH 里」这种情况，用户根本没法在列表里看到它、切过去。
 pub fn probe_env(active: &Adb, bundled: Option<&str>, explicit: &str) -> EnvReport {
     let active_key = path_key(&active.exe);
+    let (server, port, socket) = probe_server(active);
+    // 文件已经删了就别塞一条只会写「无法运行」的灰行，上面那行「server 程序 …」照样会显示。
+    let server_exe = match &server {
+        ServerProbe::Running(status) => status
+            .executable
+            .as_deref()
+            .filter(|exe| std::path::Path::new(exe).is_file()),
+        _ => None,
+    };
     let mut probed = Vec::new();
-    for candidate in candidates(&active.exe, bundled, explicit)
+    for candidate in candidates(&active.exe, bundled, explicit, server_exe)
         .into_iter()
         .take(MAX_CANDIDATES)
     {
@@ -754,7 +776,6 @@ pub fn probe_env(active: &Adb, bundled: Option<&str>, explicit: &str) -> EnvRepo
             active: is_active,
         });
     }
-    let (server, port, socket) = probe_server(active);
     EnvReport {
         candidates: probed,
         server,
@@ -790,9 +811,112 @@ fn probe_server(adb: &Adb) -> (ServerProbe, Option<u16>, Option<String>) {
         }
     }
     match adb.server_status_result() {
-        Ok(status) => (ServerProbe::Running(status), port, socket),
+        Ok(mut status) => {
+            // 34 及更老的 server 只回 `version`，没有 `executable_absolute_path`；
+            // 端口能探就顺着监听 PID 反查，让老 server 的路径也有得看、也能进候选。
+            if status.executable.is_none() {
+                if let Some(port) = port {
+                    status.executable = server_exe_from_port(port);
+                }
+            }
+            (ServerProbe::Running(status), port, socket)
+        }
         Err(err) => (ServerProbe::Failed(err), port, socket),
     }
+}
+
+/// 顺着「谁在监听这个端口」反查进程的 exe 路径：`netstat -ano` 拿 PID，
+/// 再让 PowerShell 读 `(Get-Process -Id N).Path`。
+///
+/// 只给老版本 adb 兜底用（`server-status` 里没有 exe 字段时）；任何一步失败都安静返回
+/// `None`，界面保持原来的样子，不因为这次反查多出错误提示。
+#[cfg(windows)]
+fn server_exe_from_port(port: u16) -> Option<String> {
+    let table = run_capture("netstat.exe", &["-ano", "-p", "TCP"], Duration::from_secs(3))?;
+    let pid = parse_listener_pid(&table, port)?;
+    let out = run_capture(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("(Get-Process -Id {pid}).Path"),
+        ],
+        Duration::from_secs(3),
+    )?;
+    let path = out.trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+#[cfg(not(windows))]
+fn server_exe_from_port(_port: u16) -> Option<String> {
+    None
+}
+
+/// 从 `netstat -ano` 的表里找监听 `127.0.0.1:<port>` 的 PID。
+///
+/// 列格式：`  TCP    127.0.0.1:5037    0.0.0.0:0    LISTENING    12345`；
+/// 中文系统表头也是这些列，按空白切分取末列即可，别去认 `LISTENING` 以外的本地化词。
+pub fn parse_listener_pid(table: &str, port: u16) -> Option<u32> {
+    let want = format!("127.0.0.1:{port}");
+    for line in table.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        // 只认本机回环的监听项：server 不会绑到别的地址，别的地址同名端口不是它。
+        if fields[1] != want || !fields[3].eq_ignore_ascii_case("LISTENING") {
+            continue;
+        }
+        if let Ok(pid) = fields[4].parse::<u32>() {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+/// 跑一条系统命令并取回 stdout（成功才算数，超时直接 kill）。
+///
+/// 只给上面那条兜底用：候选探测走 `Adb::run_timeout`，这里不碰 adb。
+#[cfg(windows)]
+fn run_capture(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut command = Command::new(program);
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let out_reader = child.stdout.take().map(spawn_reader);
+    let err_reader = child.stderr.take().map(spawn_reader);
+    let start = Instant::now();
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(state)) => break state.success(),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let grace = Duration::from_secs(1);
+    let stdout = collect_reader(out_reader, grace);
+    let _ = collect_reader(err_reader, grace);
+    ok.then_some(stdout)
 }
 
 /// server 在哪：`ADB_SERVER_SOCKET` 优先，其次 `ANDROID_ADB_SERVER_PORT`，默认 5037。
@@ -1679,7 +1803,7 @@ mod version_tests {
 
 #[cfg(test)]
 mod candidate_tests {
-    use super::{find_in_path_var, merge_candidates};
+    use super::{candidates, find_in_path_var, merge_candidates, parse_listener_pid};
 
     /// 同一个文件从两处找到时只留一行，来源合并；顺序按第一次出现。
     #[test]
@@ -1696,6 +1820,65 @@ mod candidate_tests {
             merged[1].origins,
             vec!["PATH".to_string(), "手动指定".to_string()]
         );
+    }
+
+    /// 正在跑 server 的那个 adb 也是候选，排在「当前使用」后面、其它来源前面。
+    #[test]
+    fn lists_server_exe_right_after_active() {
+        let merged = candidates(
+            "C:\\fake-active\\adb.exe",
+            Some("C:\\fake-bundled\\adb.exe"),
+            "",
+            Some("C:\\fake-old\\platform-tools\\adb.exe"),
+        );
+        assert_eq!(merged[0].path, "C:\\fake-active\\adb.exe");
+        assert_eq!(merged[1].path, "C:\\fake-old\\platform-tools\\adb.exe");
+        assert_eq!(merged[1].origins, vec!["运行中的 server".to_string()]);
+    }
+
+    /// server 的 exe 同时来自别的来源时合并成一行，不重复列。
+    #[test]
+    fn merges_server_exe_with_other_origins() {
+        let merged = candidates(
+            "C:\\fake-active\\adb.exe",
+            Some("D:\\sdk\\adb.exe"),
+            "",
+            Some("d:\\SDK\\ADB.EXE"),
+        );
+        let server_entries: Vec<_> = merged
+            .iter()
+            .filter(|candidate| candidate.path.eq_ignore_ascii_case("d:\\sdk\\adb.exe"))
+            .collect();
+        assert_eq!(server_entries.len(), 1, "同一个文件只留一行：{merged:?}");
+        assert_eq!(
+            server_entries[0].origins,
+            vec!["运行中的 server".to_string(), "随包".to_string()]
+        );
+    }
+
+    /// 没有 server 时来源只按原顺序走，不多出空行。
+    #[test]
+    fn no_server_keeps_old_list() {
+        let merged = candidates("C:\\fake-active\\adb.exe", None, "", None);
+        assert_eq!(merged[0].path, "C:\\fake-active\\adb.exe");
+        assert_eq!(merged[0].origins, vec!["当前使用".to_string()]);
+        assert!(!merged.iter().any(|candidate| candidate.path.is_empty()));
+    }
+
+    /// `netstat -ano` 里认监听 127.0.0.1:<port> 的那一行，取末列 PID。
+    #[test]
+    fn reads_pid_of_listening_port() {
+        let table = "\
+活动连接\r\n\
+  协议  本地地址          外部地址        状态           PID\r\n\
+  TCP    127.0.0.1:5037         0.0.0.0:0              LISTENING       12345\r\n\
+  TCP    127.0.0.1:5037         127.0.0.1:51234        ESTABLISHED     12345\r\n\
+  TCP    127.0.0.1:5000         0.0.0.0:0              LISTENING       777\r\n";
+        assert_eq!(parse_listener_pid(table, 5037), Some(12345));
+        // 只认监听项：连接态那行不能拿去当答案。
+        assert_eq!(parse_listener_pid("  TCP    127.0.0.1:5037    127.0.0.1:51234    ESTABLISHED    12345", 5037), None);
+        assert_eq!(parse_listener_pid(table, 5039), None);
+        assert_eq!(parse_listener_pid("", 5037), None);
     }
 
     /// 真实 PATH 里每个目录里的 adb.exe 都要列出来，缺目录/空目录跳过。
@@ -1749,7 +1932,12 @@ mod live_env_tests {
             .candidates
             .iter()
             .map(|candidate| match &candidate.version {
-                Ok(version) => format!("{} => {}", candidate.path, version.label()),
+                Ok(version) => format!(
+                    "{} => {}（{}）",
+                    candidate.path,
+                    version.label(),
+                    candidate.origins.join(" · ")
+                ),
                 Err(err) => format!("{} => 失败：{err}", candidate.path),
             })
             .collect();
@@ -1760,6 +1948,23 @@ mod live_env_tests {
         match &report.server {
             ServerProbe::Running(status) => {
                 assert!(status.version.is_some(), "server 版本没解析出来：{status:?}");
+                // server 报的 exe 一定要能在候选里找到（找不到 path 字段的是老 server，跳过）。
+                if let Some(exe) = &status.executable {
+                    let hit = report
+                        .candidates
+                        .iter()
+                        .find(|candidate| candidate.path.eq_ignore_ascii_case(exe));
+                    assert!(
+                        hit.is_some(),
+                        "server 的 exe 没进候选：{exe}，候选 {versions:?}"
+                    );
+                    if let Some(hit) = hit {
+                        assert!(
+                            hit.origins.iter().any(|origin| origin == "运行中的 server"),
+                            "候选没标出来源：{hit:?}"
+                        );
+                    }
+                }
                 println!("候选：{versions:?}\nserver：{status:?}\n端点：{}", report.endpoint_label());
             }
             other => println!("候选：{versions:?}\nserver 没在跑：{other:?}"),

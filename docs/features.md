@@ -161,8 +161,8 @@
 | 更新徽标 | 有新版本 `↑ vX`、安装包已就绪同样出徽标，点了打开 About | `app::update_badge` |
 | 环境按钮 | 状态直接写在这条按钮上：都正常是 `环境`（终端图标，跟其它入口同色）；缺 scrcpy 变黄并改写成 `scrcpy 未找到`，缺 adb 变红并改写成 `找不到 adb`（硬故障优先）。adb / scrcpy 路径和版本只在 tooltip 与环境对话框里，顶栏不再单独出行内红黄字，行宽不会左右跳 | `app::env_chip` |
 | 告警着色方式 | ghost 按钮的文字色取 `theme.foreground`，故障态用 `ui.with_theme` 只在这个控件的作用域里替换 `foreground`，图标和文案一起变色，不额外挂状态点 | `app::env_chip` |
-| adb 环境检测 | 打开对话框就自动在后台探一遍：当前使用的 adb 路径 + 版本（`1.0.41 · 35.0.2`）、正在运行的 server 版本/端点/`server-status` 里报的 exe 路径、`USB 后端 · mDNS 后端 · mdns_enabled`；候选来源按「当前使用 → 随包 → 手动指定 → PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT`」去重合并，来源标签写在第二行 | `adb::probe_env`、`adb::candidates`、`app::detect_adb_env` |
-| 检测不拉起 server | 先用 `TcpStream::connect_timeout` 探 `127.0.0.1:5037`（`ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` 优先），端口不通直接判「未运行」；通了才跑 `adb server-status`。候选只跑 `adb version`，不碰 server，否则不同版本的客户端会把 server 杀掉重启 | `adb::probe_server`、`adb::server_target_from` |
+| adb 环境检测 | 打开对话框就自动在后台探一遍：当前使用的 adb 路径 + 版本（`1.0.41 · 35.0.2`）、正在运行的 server 版本/端点/`server-status` 里报的 exe 路径、`USB 后端 · mDNS 后端 · mdns_enabled`；候选来源按「当前使用 → 运行中的 server → 随包 → 手动指定 → PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT`」去重合并，来源标签写在第二行。server 自己的那条 exe 也是候选（标「运行中的 server」），它不在 PATH / 随包里时也能在列表里看到并切过去；文件已删的不塞进列表，只在上面那行「server 程序 …」里留着 | `adb::probe_env`、`adb::candidates`、`app::detect_adb_env` |
+| 检测不拉起 server | 先用 `TcpStream::connect_timeout` 探 `127.0.0.1:5037`（`ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` 优先），端口不通直接判「未运行」；通了才跑 `adb server-status`。server 先探、候选后跑（`server-status` 的 exe 要进候选），候选只跑 `adb version`，不碰 server，否则不同版本的客户端会把 server 杀掉重启。34 及更老的 server 不回 `executable_absolute_path`，用 `netstat -ano` 找到监听该端口的 PID、再 `powershell (Get-Process -Id N).Path` 反查 exe，失败就安静放弃 | `adb::probe_server`、`adb::server_target_from`、`adb::{server_exe_from_port,parse_listener_pid,run_capture}` |
 | 切换 adb | 候选列表单选，点了就写 `settings.ini` 的 `tool.adb`、重建 `Adb`、toast 提示、重新检测并刷新设备；「自动」= 清空 `tool.adb` 回到原查找顺序。版本对不上时提示下一条命令会重启 server（无线连接要重连）。探测失败的候选（不是 adb / 没权限）置灰不可选 | `app::use_adb`、`app::dialogs`（`env`） |
 | 环境对话框 | 其余：scrcpy 路径可选中复制、`Close` / `重新检测`（重解析工具 + 重探测，不关框） | `app::dialogs`（`env`） |
 | 设置对话框 | 顶栏齿轮「设置」入口，独立对话框，两节：① mDNS 扫描间隔下拉（10 秒 ~ 5 分钟），选择后写 `settings.ini` 并立即把下一次自动扫描按当前失败状态重排；提示「连败两次临时退避 5 分钟、手动刷新不受限」。② `关闭窗口` 一节：`点关闭按钮时隐藏到托盘` 开关（写 `window.closeToTray`，改了立刻生效），下面一行说明托盘左键唤回 / 右键退出 | `app::dialogs`（`settings`）、`app::MDNS_INTERVAL_OPTIONS` |
@@ -251,11 +251,11 @@
 
 ## 16. 自测覆盖
 
-`cargo test` 共 67 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
+`cargo test` 共 71 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
-| `adb.rs` | 37 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、PATH 多 adb、server 端点环境变量；另有 1 条 `#[ignore]` 的真机探测 |
+| `adb.rs` | 41 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、运行中 server 的 exe 进候选（排位、与随包合并不重复、没有 server 时不多出空行）、`netstat -ano` 取监听 PID（只认 LISTENING / 不串端口）、PATH 多 adb、server 端点环境变量；另有 1 条 `#[ignore]` 的真机探测（顺带断言 server 的 exe 在候选里且带「运行中的 server」标签） |
 | `app.rs` | 11 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定 |
 | `autocomplete.rs` | 4 | 数据集完整读取、待补类型判定、建议与填入、空输入无建议 |
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |

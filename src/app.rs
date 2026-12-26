@@ -3969,10 +3969,6 @@ impl AdbTools {
                 .text_color(theme.muted_foreground);
             match &report {
                 Some(report) => {
-                    let server_exe = match &report.server {
-                        adb::ServerProbe::Running(status) => status.executable.clone(),
-                        _ => None,
-                    };
                     ui.scroll().w_fill().h(150).children(|ui| {
                         ui.column().w_fill().gap(6).children(|ui| {
                             // 「自动」：tool.adb 留空，按原来的查找顺序解析。
@@ -4000,11 +3996,6 @@ impl AdbTools {
                                 };
                                 if entry.active {
                                     detail.push_str(" · 当前使用");
-                                }
-                                if let Some(server_exe) = &server_exe {
-                                    if adb::same_file(server_exe, &entry.path) {
-                                        detail.push_str(" · 正在跑 server");
-                                    }
                                 }
                                 let color = if ok {
                                     theme.muted_foreground
