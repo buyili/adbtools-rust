@@ -45,14 +45,16 @@
 | --- | --- | --- |
 | 自动刷新 | 每 10 秒轮询一次；点 `Devices` 右侧刷新按钮是显式刷新，会额外在输出区留一条 `adb devices -l` | `app::tick`、`app::refresh` |
 | 轮询超时与重试 | `adb devices -l` 单次超时 6 秒，超时直接 kill 子进程并在失败文案里写明是哪条命令、等了多久；只对「server 没起来 / 起来了就死 / 握手读不到 OKAY」这类瞬时故障隔 300ms 重试一次，设备不在、参数错这类真失败原样返回，不循环重试（以前 adb server 卡死会永久停在刷新中） | `adb::Adb::run_timeout`、`adb::Adb::run_retry`、`adb::is_transient`、`adb::DEVICES_TIMEOUT` |
-| 设备解析 | `adb devices -l` 按行解析，状态映射 `device` / `offline` / `unauthorized` / 其它 | `adb::parse_devices`、`model::DevState` |
+| 设备解析 | `adb devices -l` 按行解析，状态映射 `device` / `offline` / `unauthorized` / 其它。serial 里可能带空格（手机侧 mDNS 重名时 adb 给实例名加 ` (2)`，整串是 `adb-xxx-Pj0nX2 (2)._adb-tls-connect._tcp`）：先按 TAB 切，没有 TAB 就从右往左摘掉 `k:v` 属性、剩下的最后一个已知状态词才是 state，切不出已知状态再退回「首词 serial、次词 state」 | `adb::parse_devices`、`adb::split_device_row`、`model::DevState` |
 | USB / 无线判定 | serial 里带 `:` 视为网络设备，行首图标分别是 USB / Wi-Fi | `app::device_row` |
 | 属性补全 | 一台设备一次 `shell` 往返读 7 项：`ro.product.brand`、`ro.product.marketname`、`ro.product.model`、`ro.serialno`、`ro.boot.serialno`、`adb_tools_device_name`、`android_id` | `adb::Adb::enrich` |
 | 显示名 | 优先级：手机端自定义名 > 品牌 + 市场名 / 型号 > product > serial | `model::Device::{display_name,real_name}` |
 | 自定义名解码 | 手机端以 `b64:` 前缀存 base64，按 base64url 规则解码，兼容无填充 | `adb::decode_alias`、`adb::base64_decode` |
 | 硬件身份 | `ro.serialno` > `ro.boot.serialno` > `android_id:<值>`；都没有时退化用 serial 比较 | `model::Device::{identity_key,is_same}` |
 | 双 transport 去重 | 同一台手机可能同时以 mDNS 名字和 `ip:port` 各占一条；认出硬件号相同后丢掉 mDNS 那条（`ip:port` 能重连、能进历史）。硬件号读不到就不猜 | `app::dedupe_mdns_transports` |
-| mDNS 形式的 serial | `adb-xxxx._adb-tls-connect._tcp` 能直接当 `-s` 用，但不写进历史（每次重连都会变） | `adb::is_mdns_service_serial` |
+| mDNS 形式的 serial | `adb-xxxx._adb-tls-connect._tcp` 能直接当 `-s` 用，但不写进历史（每次重连都会变）；实例名带 ` (2)` 这类重名后缀时照样可用 | `adb::is_mdns_service_serial`、`adb::strip_dup_suffix` |
+| mDNS 已连判定 | `Local（mDNS）` 里只列「还没连上」的服务：主机相同或 mDNS 实例名相同就隐藏。实例名比较前两边都去掉 ` (2)` 重名后缀，避免同一台手机（旧端口残留 + 新端口）多列一行 | `app::mdns_already_connected`、`adb::strip_dup_suffix` |
+| mDNS 行副标题 | 第二行写「mDNS 自动发现 · <实例名>」，实例名原样取 `adb mdns services` 第一列（重名时带 ` (2)`），方便和 adb 输出对照、区分同名服务；实例名为空时只显示「mDNS 自动发现」 | `app::device_row` |
 | 在线计数 | 顶栏「N 台在线」按 `connected && state == Device` 统计 | `app::header` |
 | 行选中 | 只有在线的 `device` 行可选中；选中行给手型光标与底色，再点一次取消；点行内按钮不改变选中状态 | `app::device_row` |
 | 排序分组 | 一块滚动区里依次是 `Devices(n)`、`Local（mDNS）(n)`、`Previously connected(n)`，设备少时历史紧跟其后，不被固定高度推下去 | `app::left_pane` |
@@ -71,6 +73,8 @@
 | mDNS 刷新时间 | 标题右侧固定以「上次刷新时间」打头：成功 `14:05:32 · 发现 2 台`、失败 `14:05:32 · mDNS 不可用：…`、扫描中 `扫描中… · 上次 14:05:30`；旁边另挂当前间隔标签（如 `每 30 秒` / `每 1 分钟`）；时间在结果回包时记一次（成功失败都记），取本地时钟 `HH:MM:SS`（`kernel32!GetLocalTime`，不引时间库） | `app::mdns_refreshed_at`、`app::clock_hms`、`app::mdns_interval_label`、`app::left_pane` |
 | mDNS 解析 | 先按 TAB 切三列；切不出来退空白切分并跳过 `(2)` 序号。带 `(2)` 后缀的行常常正是新端口，不能整行丢 | `adb::parse_mdns_line` |
 | mDNS 过滤 | 已连上的设备不再占一行（按 host 或实例名比对），条数随之变 0，空态提示改成「发现的设备都已经连接」 | `app::mdns_view`、`app::mdns_already_connected` |
+| mDNS 条目探活 | 每轮扫描结果落地后，对每条 `ip:port` 做一次 250ms 的 TCP 握手（`TcpStream::connect_timeout`，和探 5037 同一路子，不发 adb 协议、无副作用）；一台一个后台线程，回包带批次号，扫描换代后的慢回包直接丢。只认「探过且不通」为失效，没探完不标；自动扫描失败清空列表时连结论一起清 | `adb::port_reachable`、`app::Msg::MdnsProbe`、`app::mdns_alive`、`app::MDNS_PROBE_TIMEOUT` |
+| mDNS 未响应标注 | 标注但不隐藏：副标题后缀 `· 端口未响应`（感叹号图标 + warning 色），行 tooltip 说明多半是旧地址、可刷新重扫或直接 Connect；标题旁计数写成 `发现 2 台 · 1 个未响应`；条目照旧可点 `Connect` / `↗` | `app::device_row`、`app::left_pane` |
 | mDNS 失败态 | 手动刷新失败保留上次结果，自动扫描失败清空列表；成功时清掉诊断与失败计数 | `app::scan_mdns`、`app::left_pane` |
 | mDNS 诊断 | 失败时后台顺带读 `adb server-status`（`mdns_backend` / `mdns_enabled`）与 `sc.exe query "Bonjour Service"`，归成 Bonjour 未装 / 已停用 / `ADB_MDNS=0` / Bonjour 后端过期 / 超时 / 其它，写成一句结论放在标题旁；只在失败路径查，成功不多花钱。归因看后端：`OPENSCREEN` / `LIBADBMDNS` 是编译进来的实现，Bonjour 停不停都不赖它；没有 `mdns_backend` 字段的老 adb 才按 Bonjour 判断 | `adb::{parse_server_status,classify_mdns_issue,bonjour_state}`、`adb::Adb::diagnose_mdns`、`app::Msg::Mdns` |
 | 排查对话框 | 只读展示结论、后端、`mdns_enabled`、Bonjour 状态，加一串可复制、可选中、但**不代跑**的恢复命令；Bonjour 类硬故障时「重启 adb server」置灰（重启也没用） | `app::dialogs`（`mdns_help`）、`app::MDNS_HELP_COMMANDS` |
@@ -255,7 +259,7 @@
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
-| `adb.rs` | 41 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、运行中 server 的 exe 进候选（排位、与随包合并不重复、没有 server 时不多出空行）、`netstat -ano` 取监听 PID（只认 LISTENING / 不串端口）、PATH 多 adb、server 端点环境变量；另有 1 条 `#[ignore]` 的真机探测（顺带断言 server 的 exe 在候选里且带「运行中的 server」标签） |
+| `adb.rs` | 42 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、mDNS 条目 TCP 探活（本地监听端口算通、端口 1 与不可解析地址算不通）、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、运行中 server 的 exe 进候选（排位、与随包合并不重复、没有 server 时不多出空行）、`netstat -ano` 取监听 PID（只认 LISTENING / 不串端口）、PATH 多 adb、server 端点环境变量；另有 1 条 `#[ignore]` 的真机探测（顺带断言 server 的 exe 在候选里且带「运行中的 server」标签） |
 | `app.rs` | 11 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定 |
 | `autocomplete.rs` | 4 | 数据集完整读取、待补类型判定、建议与填入、空输入无建议 |
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |

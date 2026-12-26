@@ -954,6 +954,23 @@ fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
+/// 一个 `ip:port` 的 TCP 端口通不通，给 mDNS 条目做有效性检查。
+///
+/// 只做 TCP 握手，不发 adb 协议：`adb mdns services` 列的是 server 里 mDNS 缓存下来的
+/// 广播记录，服务下线后旧端口还会留一阵子，能连上就说明 adbd 的无线调试端口还在监听，
+/// 连不上基本就是条旧地址。副作用为零，可以每轮扫描都跑；要确认「还是这台手机」得走
+/// `adb connect`，那个有副作用（建 transport、未配对会弹授权），不放在探活里做。
+pub fn port_reachable(address: &str, timeout: Duration) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    // 地址是 `adb mdns services` 给的字面 IP，解析不需要 DNS；拿不到地址就当不通。
+    let Ok(addrs) = address.to_socket_addrs() else {
+        return false;
+    };
+    addrs
+        .into_iter()
+        .any(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
+}
+
 pub struct PairOutcome {
 
     pub ok: bool,
@@ -1181,6 +1198,52 @@ pub fn bonjour_state() -> BonjourState {
     BonjourState::Unknown
 }
 
+/// `adb devices` 里设备状态的已知取值，用来在字符串里认出「哪一段才是状态」。
+const DEVICE_STATES: &[&str] = &[
+    "device",
+    "offline",
+    "unauthorized",
+    "recovery",
+    "sideload",
+    "bootloader",
+    "rescue",
+    "host",
+    "connecting",
+    "authorizing",
+    "no",
+];
+
+/// 把一行 `adb devices -l` 切成 serial / state / 属性三段。
+///
+/// 无线调试的 serial 本身可能带空格：手机侧 mDNS 重名时 adb 给实例名加了 ` (2)` 后缀，
+/// 整串就成了 `adb-bb0c022c-Pj0nX2 (2)._adb-tls-connect._tcp`。按空白取前两个词会把
+/// serial 截断、把 `(2)...` 当成状态，设备于是在列表里显示成 unknown、也不算在线。
+fn split_device_row(line: &str) -> Option<(String, &str, Vec<&str>)> {
+    // 一、TAB 分隔：serial 列和后面用 TAB 隔开，serial 里的空格与自己无关。
+    if let Some((serial, rest)) = line.split_once('\t') {
+        let serial = serial.trim();
+        let mut parts = rest.split_whitespace();
+        if !serial.is_empty() {
+            if let Some(state) = parts.next() {
+                return Some((serial.to_string(), state, parts.collect()));
+            }
+        }
+    }
+    // 二、没有 TAB（实测 `devices -l` 就是这种，serial 和状态之间只有一个空格）：
+    // 属性都是 `k:v`，从右往左吃掉，剩下的最后一个词才是 state。
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let mut end = tokens.len();
+    while end > 1 && tokens[end - 1].contains(':') {
+        end -= 1;
+    }
+    if end >= 2 && DEVICE_STATES.contains(&tokens[end - 1]) {
+        let serial = tokens[..end - 1].join(" ");
+        return Some((serial, tokens[end - 1], tokens[end..].to_vec()));
+    }
+    // 三、状态不认识（新版本 adb 多出来的状态）：退回老办法，至少留一条记录。
+    (tokens.len() >= 2).then(|| (tokens[0].to_string(), tokens[1], tokens[2..].to_vec()))
+}
+
 /// 解析 `adb devices -l` 的输出。
 fn parse_devices(stdout: &str) -> Vec<Device> {
     let mut devices = Vec::new();
@@ -1189,25 +1252,24 @@ fn parse_devices(stdout: &str) -> Vec<Device> {
         if line.is_empty() || line.starts_with("List of") || line.starts_with('*') {
             continue;
         }
-        let mut parts = line.split_whitespace();
-        let (Some(serial), Some(state)) = (parts.next(), parts.next()) else {
+        let Some((serial, state, props)) = split_device_row(line) else {
             continue;
         };
         // 手机用无线调试连上时 serial 本身就是 mDNS 名字
         // （`adb-xxxx-xxxx._adb-tls-connect._tcp`），那是真设备；只有没连上的才是服务残留。
-        let mdns_name = is_mdns_service_serial(serial);
+        let mdns_name = is_mdns_service_serial(&serial);
         let connected = state == "device";
         if mdns_name && !connected {
             continue;
         }
         let mut device = Device {
-            serial: serial.to_string(),
             state: DevState::parse(state),
             wifi: serial.contains(':') || mdns_name,
             connected,
+            serial,
             ..Default::default()
         };
-        for pair in parts {
+        for pair in props {
             let Some((key, value)) = pair.split_once(':') else {
                 continue;
             };
@@ -1261,6 +1323,22 @@ fn parse_mdns_line(line: &str) -> Option<MdnsService> {
         address: address.to_string(),
         instance: instance.to_string(),
     })
+}
+
+/// 去掉名字末尾的重名序号：`adb-xxxx-Pj0nX2 (2)` → `adb-xxxx-Pj0nX2`。
+///
+/// 手机侧 mDNS 注册重名时 adb 会加 ` (2)`，传输的 serial 和发现的服务名会各带一份。
+/// 比较「是不是同一台/同一个服务」时两边都要先归一，否则会把同一台手机列成两行。
+/// 注意只用于比较和展示，`-s` 必须拿原始 serial。
+pub fn strip_dup_suffix(name: &str) -> &str {
+    let Some(open) = name.rfind(" (") else {
+        return name;
+    };
+    if is_dup_suffix(&name[open + 1..]) {
+        &name[..open]
+    } else {
+        name
+    }
 }
 
 /// `(2)` 这种是 adb 给重名服务加的序号，不是一列数据。
@@ -1520,11 +1598,76 @@ mod retry_tests {
 
 #[cfg(test)]
 mod device_tests {
-    use super::parse_devices;
+    use super::{parse_devices, strip_dup_suffix};
+    use crate::model::DevState;
 
     const MDNS: &str =
         "adb-bb0c022c-Pj0nX2._adb-tls-connect._tcp device product:munch model:22021211RC \
          device:munch transport_id:1";
+
+    /// 真机实测：手机侧 mDNS 重名，adb 给实例名加了 ` (2)` 后缀，serial 里因此带一个空格，
+    /// 而 serial 和状态之间也只是一个空格。老代码按空白取前两段：serial 被截断，
+    /// 状态取到 `(2)._adb-tls-connect._tcp`，列表里显示 unknown、也不算在线。
+    #[test]
+    fn keeps_mdns_transport_with_dup_suffix() {
+        let line = "adb-bb0c022c-Pj0nX2 (2)._adb-tls-connect._tcp device product:munch \
+                    model:22021211RC device:munch transport_id:1";
+        let devices = parse_devices(&format!("List of devices attached\n{line}\n"));
+        assert_eq!(devices.len(), 1);
+        let device = &devices[0];
+        assert_eq!(
+            device.serial,
+            "adb-bb0c022c-Pj0nX2 (2)._adb-tls-connect._tcp"
+        );
+        assert_eq!(device.state, DevState::Device);
+        assert!(device.connected, "状态是 device 就要算在线");
+        assert!(device.wifi, "无线调试的设备要按无线设备显示");
+        assert_eq!(device.model, "22021211RC");
+        assert_eq!(device.transport_id, "1");
+    }
+
+    /// 有些 adb 版本用 TAB 分隔 serial 列，空格分隔的兜底逻辑不能把它带跑。
+    #[test]
+    fn parses_tab_separated_device_row() {
+        let line = "adb-bb0c022c-Pj0nX2 (2)._adb-tls-connect._tcp\tdevice transport_id:7";
+        let devices = parse_devices(&format!("List of devices attached\n{line}\n"));
+        assert_eq!(devices.len(), 1);
+        assert_eq!(
+            devices[0].serial,
+            "adb-bb0c022c-Pj0nX2 (2)._adb-tls-connect._tcp"
+        );
+        assert_eq!(devices[0].transport_id, "7");
+        assert!(devices[0].connected);
+    }
+
+    /// 没有属性段时，状态词就是唯一能把 serial 尾巴和状态分开的依据。
+    #[test]
+    fn splits_serial_with_space_without_props() {
+        let line = "adb-bb0c022c-Pj0nX2 (2)._adb-tls-connect._tcp device";
+        let devices = parse_devices(&format!("List of devices attached\n{line}\n"));
+        assert_eq!(
+            devices[0].serial,
+            "adb-bb0c022c-Pj0nX2 (2)._adb-tls-connect._tcp"
+        );
+        assert_eq!(devices[0].state, DevState::Device);
+    }
+
+    /// 没见过的新状态不要被当成 serial 的一部分，也不要整条丢掉。
+    #[test]
+    fn keeps_unknown_state_with_old_split() {
+        let line = "192.168.1.5:5555 weird";
+        let devices = parse_devices(&format!("List of devices attached\n{line}\n"));
+        assert_eq!(devices[0].serial, "192.168.1.5:5555");
+        assert_eq!(devices[0].state, DevState::Other);
+    }
+
+    /// 只去掉 adb 那种 ` (数字)` 序号，名字里正常带括号的不能被切。
+    #[test]
+    fn strips_dup_suffix_only_for_numbered_names() {
+        assert_eq!(strip_dup_suffix("adb-bb0c022c-Pj0nX2 (2)"), "adb-bb0c022c-Pj0nX2");
+        assert_eq!(strip_dup_suffix("adb-bb0c022c-Pj0nX2"), "adb-bb0c022c-Pj0nX2");
+        assert_eq!(strip_dup_suffix("adb-x (two)"), "adb-x (two)");
+    }
 
     /// 真机实测：手机只开了无线调试、由 adb 自动认领时，serial 就是 mDNS 名字。
     /// 老代码把它当「配对服务」整条丢掉，Devices 面板因此显示 0 台。
@@ -1598,6 +1741,27 @@ mod mdns_tests {
         assert!(parse_mdns_line("adb-1\t_adb-tls-connect._tcp\t0.0.0.0:5555").is_none());
         assert!(parse_mdns_line("adb-1\t_adb-tls-connect._tcp\t127.0.0.1:5555").is_none());
         assert!(parse_mdns_line("").is_none());
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::port_reachable;
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    /// 在本地开一个监听端口当「活着的 mDNS 条目」：能连上算有效，端口 1 这种没人听的
+    /// 算失效，地址根本解析不出来也当失效（探活只用来标注，不抛错）。
+    #[test]
+    fn port_reachable_checks_tcp_reachability() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 本地临时端口");
+        let port = listener.local_addr().expect("读本地端口").port();
+        assert!(port_reachable(
+            &format!("127.0.0.1:{port}"),
+            Duration::from_millis(500)
+        ));
+        assert!(!port_reachable("127.0.0.1:1", Duration::from_millis(250)));
+        assert!(!port_reachable("这不是地址", Duration::from_millis(250)));
     }
 }
 

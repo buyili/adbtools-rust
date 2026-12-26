@@ -55,6 +55,12 @@ enum Msg {
         /// 失败时顺手做的诊断（后端字段 + Bonjour 状态），成功时为 None。
         diagnosis: Option<adb::MdnsDiagnosis>,
     },
+    /// mDNS 条目的探活回包：一台一条，`alive` 是 TCP 握手通没通。
+    MdnsProbe {
+        tag: u64,
+        address: String,
+        alive: bool,
+    },
     /// 重启 adb server 的结果（只有用户点「重启 adb server」才会有）。
     ServerRestarted { ok: bool, text: String },
     /// adb 环境检测的结果（打开「环境」对话框或点「重新检测」时回包）。
@@ -97,6 +103,10 @@ enum Msg {
 
 /// 自动检查更新的间隔：一天一次，启动太频繁也不会一直打 GitHub 的接口。
 const UPDATE_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// mDNS 条目探活的单条超时。只为了区分「端口还开着 / 已经是旧地址」，
+/// 局域网里 250ms 足够；探活跑在后台线程里，慢一点也不会拖住界面。
+const MDNS_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// About 对话框里更新区的状态机。
 #[derive(Clone)]
@@ -206,6 +216,11 @@ pub struct AdbTools {
     mdns_diag: Option<adb::MdnsDiagnosis>,
     /// 连续失败次数：决定自动扫描退到多慢。
     mdns_fail_streak: u32,
+    /// mDNS 条目的探活结论：serial → 端口通不通。每轮扫描结果落地先清空再重探，
+    /// 免得上一轮的结论粘到新条目上；没探完之前查不到，界面就不标。
+    mdns_alive: HashMap<String, bool>,
+    /// 探活批次号：新一轮扫描结果一到就 +1，上一轮的慢回包按它丢掉。
+    mdns_probe_tag: u64,
 
     tasks: Vec<CmdTask>,
     files: Vec<PathBuf>,
@@ -325,6 +340,8 @@ impl AdbTools {
             mdns_issue: None,
             mdns_diag: None,
             mdns_fail_streak: 0,
+            mdns_alive: HashMap::new(),
+            mdns_probe_tag: 0,
             tasks: Vec::new(),
             files: initial_files.into_iter().filter(|path| path.is_file()).collect(),
             tx,
@@ -855,6 +872,26 @@ impl AdbTools {
                             self.mdns_next_scan = Instant::now() + scan_interval(0, self.cfg.mdns_interval_secs);
                             self.mdns_scanned = true;
                             self.mdns = list;
+                            // 条目的存活状态跟着新列表重来：先清空再并发探一遍，探完之前
+                            // 不标（旧结论留在界面上比不标更容易误判）。一台一个线程，
+                            // 每条最多卡 250ms，几台设备在同一个扫描周期里就出结果。
+                            self.mdns_alive.clear();
+                            self.mdns_probe_tag += 1;
+                            let tag = self.mdns_probe_tag;
+                            for address in self.mdns.iter().map(|device| device.serial.clone()) {
+                                let (tx, waker) = (self.tx.clone(), self.waker.clone());
+                                thread::spawn(move || {
+                                    let alive = adb::port_reachable(&address, MDNS_PROBE_TIMEOUT);
+                                    let _ = tx.send(Msg::MdnsProbe {
+                                        tag,
+                                        address,
+                                        alive,
+                                    });
+                                    if let Some(waker) = waker {
+                                        waker.wake();
+                                    }
+                                });
+                            }
                             if manual {
                                 self.notice(format!("mDNS 已刷新：发现 {found} 台"), false);
                             }
@@ -876,10 +913,24 @@ impl AdbTools {
                             // 免得点一下就以为设备全掉线了。
                             if !manual {
                                 self.mdns.clear();
+                                // 列表都清了，探活结论也没有对应条目了，一起丢掉，
+                                // 别让下一次扫描的同一地址继承旧结论。
+                                self.mdns_alive.clear();
+                                self.mdns_probe_tag += 1;
                             } else {
                                 self.notice(format!("mDNS 刷新失败：{summary}"), true);
                             }
                         }
+                    }
+                }
+                Msg::MdnsProbe {
+                    tag,
+                    address,
+                    alive,
+                } => {
+                    // 只认当前这一轮的结论：扫描换了一轮之后，旧回包对应的条目可能已经不在列表里。
+                    if tag == self.mdns_probe_tag {
+                        self.mdns_alive.insert(address, alive);
                     }
                 }
                 Msg::ServerRestarted { ok, text } => {
@@ -2279,9 +2330,23 @@ impl AdbTools {
                                         // 数字按过滤后的列表算：连上的设备不再占一行，
                                         // 这里跟着变 0，不会和标题里的条数打架。
                                         let found = mdns.len();
+                                        // 探活没过的单列个数：条目还留着（标注不隐藏），
+                                        // 但先在标题里说清有几条可能是旧地址。
+                                        let dead = mdns
+                                            .iter()
+                                            .filter(|device| {
+                                                self.mdns_alive.get(&device.serial)
+                                                    == Some(&false)
+                                            })
+                                            .count();
+                                        let summary = if dead > 0 {
+                                            format!("发现 {found} 台 · {dead} 个未响应")
+                                        } else {
+                                            format!("发现 {found} 台")
+                                        };
                                         Some(match &stamp {
-                                            Some(stamp) => format!("{stamp} · 发现 {found} 台"),
-                                            None => format!("发现 {found} 台"),
+                                            Some(stamp) => format!("{stamp} · {summary}"),
+                                            None => summary,
                                         })
                                     } else {
                                         None
@@ -2387,6 +2452,9 @@ impl AdbTools {
         let serial = device.serial.clone();
         let is_history = device.origin == Origin::History;
         let is_mdns = device.origin == Origin::Mdns;
+        // mDNS 条目的探活结论：只有「探过且没通」才标。还没探完（查不到）不标，
+        // 免得刚刷新那一瞬整列闪一下警告。
+        let mdns_dead = is_mdns && self.mdns_alive.get(&device.serial) == Some(&false);
         // 只有在线设备能选中：历史记录和 mDNS 只是地址，选中了也没有可执行的操作。
         let selectable = online;
         // 行内按钮被点过就记一笔，避免「点 Scrcpy 顺手把选中取消了」。
@@ -2421,16 +2489,32 @@ impl AdbTools {
                     let sub = if is_history {
                         format!("{} · {}", device.serial, last_seen_text(device.last_seen))
                     } else if is_mdns {
-                        "mDNS 自动发现".to_string()
+                        // 第二行带上服务实例名：mDNS 行第一行只有地址，重名服务（adb 给的
+                        // ` (2)` 后缀）不写出来就分不清是哪一条。实例名原样展示，方便和
+                        // `adb mdns services` 的输出对照；比较归一时才去后缀。
+                        let instance = device.device.trim();
+                        if instance.is_empty() {
+                            "mDNS 自动发现".to_string()
+                        } else {
+                            format!("mDNS 自动发现 · {instance}")
+                        }
                     } else if online {
                         device.serial.clone()
                     } else {
                         format!("{} · {}", device.serial, device.state.label())
                     };
-                    ui.text(sub)
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .truncate();
+                    // mDNS 条目探活没过就挂在副标题后面：标注但不隐藏，用户可能想强连，
+                    // 或者刷新重扫；端口标成 warning 色，一眼能从实例名里分出来。
+                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                        ui.text(sub)
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .truncate();
+                        if mdns_dead {
+                            ui.icon(IconName::Warning).text_color(theme.warning);
+                            ui.text("端口未响应").text_sm().text_color(theme.warning);
+                        }
+                    });
                 });
 
                 // 右侧按钮按「无线设置 → 投屏 → 断开 → 更多」排。
@@ -2559,6 +2643,14 @@ impl AdbTools {
                     }
                 }
             });
+
+        // 探活没过的行给一句解释：这条多半是 mDNS 缓存里的旧地址，别让人以为设备坏了。
+        if mdns_dead {
+            ui.tooltip(
+                &response,
+                "mDNS 记的端口没响应，多半是旧地址：点右上角刷新重扫，或直接 Connect 试一次",
+            );
+        }
 
         // 可选中行给手型，其余保持箭头：从上面滑下来时手型不会残留。
         if selectable {
@@ -4584,7 +4676,11 @@ fn mdns_already_connected(service: &Device, connected: &[Device]) -> bool {
     let host = host_of(&service.serial);
     connected.iter().any(|device| {
         host_of(&device.serial) == host
-            || mdns_instance_of(&device.serial).is_some_and(|name| name == service.device)
+            || mdns_instance_of(&device.serial).is_some_and(|name| {
+                // 手机侧 mDNS 重名时实例名会挂 ` (2)`，传输和发现的服务可能各带一份；
+                // 比较前先归一，否则已经连着的那台会在 mDNS 区再列一行。
+                adb::strip_dup_suffix(name) == adb::strip_dup_suffix(&service.device)
+            })
     })
 }
 
@@ -5049,5 +5145,30 @@ mod tests {
             ..Default::default()
         };
         assert!(!mdns_already_connected(&other, &connected));
+    }
+
+    /// 手机侧 mDNS 重名时，传输的 serial 和发现的服务名会各带 ` (2)`：一边有一边没有时
+    /// 也要认成同一台，否则连着的那台会在 mDNS 区多列一行。
+    #[test]
+    fn mdns_row_matches_across_dup_suffix() {
+        let connected = vec![Device {
+            serial: "adb-bb0c022c-Pj0nX2 (2)._adb-tls-connect._tcp".to_string(),
+            connected: true,
+            wifi: true,
+            ..Default::default()
+        }];
+        let service = Device {
+            serial: "192.168.1.116:41363".to_string(),
+            device: "adb-bb0c022c-Pj0nX2".to_string(),
+            origin: Origin::Mdns,
+            ..Default::default()
+        };
+        assert!(mdns_already_connected(&service, &connected));
+
+        let suffixed = Device {
+            device: "adb-bb0c022c-Pj0nX2 (2)".to_string(),
+            ..service.clone()
+        };
+        assert!(mdns_already_connected(&suffixed, &connected));
     }
 }
