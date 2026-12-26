@@ -835,29 +835,8 @@ impl AdbTools {
                     self.mdns_refreshed_at = Some(clock_hms());
                     match result {
                         Ok(services) => {
-                            // 只要连接端口，配对端口连不上。
-                            let mut seen = Vec::new();
-                            let list: Vec<Device> = services
-                                .into_iter()
-                                .filter(|service| service.kind.contains("_adb-tls-connect"))
-                                .filter(|service| {
-                                    if seen.contains(&service.address) {
-                                        false
-                                    } else {
-                                        seen.push(service.address.clone());
-                                        true
-                                    }
-                                })
-                                .map(|service| Device {
-                                    serial: service.address.clone(),
-                                    wifi: true,
-                                    origin: Origin::Mdns,
-                                    state: DevState::Offline,
-                                    // 实例名留着：靠它认出「无线调试连着、serial 是 mDNS 名字」的行。
-                                    device: service.instance.clone(),
-                                    ..Default::default()
-                                })
-                                .collect();
+                            // 只留能直接 connect 的服务类型，同一地址只留一条。
+                            let list = mdns_devices(services);
                             // 原始结果全部留着：列表要不要显示由 `mdns_view` 按「已连接」
                             // 过滤，这样「发现了几个」和「现在列几个」能分开算。
                             let found = list
@@ -4671,6 +4650,35 @@ fn qr_should_abort(fail_streak: usize, issue: Option<&adb::MdnsIssue>) -> bool {
     }
 }
 
+/// `adb mdns services` 的结果 → 列表里的「发现但未连接」行。
+///
+/// 只留能直接 connect 的服务类型（`_adb-tls-connect._tcp` 无线调试、老式
+/// `_adb._tcp` 的 `:5555`），配对端口连不上要排除；同一地址只留一条。
+fn mdns_devices(services: Vec<adb::MdnsService>) -> Vec<Device> {
+    let mut seen: Vec<String> = Vec::new();
+    services
+        .into_iter()
+        .filter(|service| adb::is_connect_service(&service.kind))
+        .filter(|service| {
+            if seen.contains(&service.address) {
+                false
+            } else {
+                seen.push(service.address.clone());
+                true
+            }
+        })
+        .map(|service| Device {
+            serial: service.address.clone(),
+            wifi: true,
+            origin: Origin::Mdns,
+            state: DevState::Offline,
+            // 实例名留着：靠它认出「无线调试连着、serial 是 mDNS 名字」的行。
+            device: service.instance.clone(),
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// 这条 mDNS 发现是不是已经连着了：连着的那台可能是 ip:port，也可能是 mDNS 名字（无线调试）。
 fn mdns_already_connected(service: &Device, connected: &[Device]) -> bool {
     let host = host_of(&service.serial);
@@ -5065,6 +5073,43 @@ mod tests {
         );
         // 手写带 adb 前缀的写法也要能跑。
         assert_eq!(example_args("adb version", None), vec!["version"]);
+    }
+
+    /// 真机实测的 `adb mdns services` 输出（本机 37.0.3 原样）：
+    /// 除了三行无线调试，还有一行 `adb-bb0c022c _adb._tcp 192.168.1.116:5555`。
+    /// 原来按 `_adb-tls-connect` 过滤，这一行被整条丢掉，界面上那台 5555 设备不显示。
+    #[test]
+    fn mdns_list_keeps_legacy_5555_service() {
+        let service = |instance: &str, kind: &str, address: &str| adb::MdnsService {
+            kind: kind.to_string(),
+            address: address.to_string(),
+            instance: instance.to_string(),
+        };
+        let list = mdns_devices(vec![
+            service("adb-bb0c022c-Pj0nX2", "_adb-tls-connect._tcp", "192.168.1.116:39339"),
+            service("adb-4898d106-6o5tOo", "_adb-tls-connect._tcp", "192.168.1.117:38455"),
+            service("adb-4898d106-6o5tOo (2)", "_adb-tls-connect._tcp", "192.168.1.117:42175"),
+            service("adb-bb0c022c", "_adb._tcp", "192.168.1.116:5555"),
+            // 配对端口不是设备，不能进列表。
+            service("adb-bb0c022c", "_adb-tls-pairing._tcp", "192.168.1.116:41234"),
+        ]);
+        let serials: Vec<&str> = list.iter().map(|device| device.serial.as_str()).collect();
+        assert_eq!(
+            serials,
+            vec![
+                "192.168.1.116:39339",
+                "192.168.1.117:38455",
+                "192.168.1.117:42175",
+                "192.168.1.116:5555",
+            ]
+        );
+        let legacy = list
+            .iter()
+            .find(|device| device.serial == "192.168.1.116:5555")
+            .expect("老式 _adb._tcp 行要留下来");
+        assert_eq!(legacy.device, "adb-bb0c022c", "实例名要留，副标题照着显示");
+        assert!(legacy.wifi);
+        assert_eq!(legacy.origin, Origin::Mdns);
     }
 
     #[test]

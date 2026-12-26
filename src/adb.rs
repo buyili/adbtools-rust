@@ -1294,6 +1294,19 @@ pub fn is_mdns_service_serial(serial: &str) -> bool {
     serial.contains("_adb-tls-") || serial.contains("._tcp")
 }
 
+/// 这个 mDNS 服务类型是不是「能直接 connect 上去的 adb 端口」。
+///
+/// `adb mdns services` 会列出好几种类型，只有下面两种能当设备连：
+/// - `_adb-tls-connect._tcp`：Android 11+ 无线调试，adbd 在校验过配对后广播的端口；
+/// - `_adb._tcp`：老的无线调试 / `adb tcpip 5555` 广播的裸端口（地址通常就是 `:5555`）。
+///
+/// `_adb-tls-pairing._tcp` 是配对端口，`connect` 上去只会被拒，必须排除。
+/// Bonjour 后端给的类型名可能带结尾的 `.`，比较前先去掉。
+pub fn is_connect_service(kind: &str) -> bool {
+    let kind = kind.trim().trim_end_matches('.').to_ascii_lowercase();
+    kind == "_adb._tcp" || kind.contains("_adb-tls-connect")
+}
+
 /// 解析 `adb mdns services` 的一行：实例名、服务类型、地址。
 ///
 /// adb 的输出是 TAB 分隔的三列。同名服务有多条记录时，adb 会给实例名加 ` (2)` 这类
@@ -1702,7 +1715,7 @@ mod device_tests {
 
 #[cfg(test)]
 mod mdns_tests {
-    use super::parse_mdns_line;
+    use super::{is_connect_service, parse_mdns_line};
 
     #[test]
     fn parses_tab_separated_row() {
@@ -1741,6 +1754,30 @@ mod mdns_tests {
         assert!(parse_mdns_line("adb-1\t_adb-tls-connect._tcp\t0.0.0.0:5555").is_none());
         assert!(parse_mdns_line("adb-1\t_adb-tls-connect._tcp\t127.0.0.1:5555").is_none());
         assert!(parse_mdns_line("").is_none());
+    }
+
+    /// 真机实测的一行：`adb-bb0c022c _adb._tcp 192.168.1.116:5555`（`adb tcpip 5555`
+    /// 之后 adbd 广播的老式服务）。原来只认 `_adb-tls-connect`，这种整行被过滤掉，
+    /// 界面上一条都不显示。
+    #[test]
+    fn accepts_legacy_adb_tcp_service() {
+        let service = parse_mdns_line("adb-bb0c022c\t_adb._tcp\t192.168.1.116:5555")
+            .expect("TAB 分隔的 _adb._tcp 行要解析出来");
+        assert_eq!(service.instance, "adb-bb0c022c");
+        assert_eq!(service.kind, "_adb._tcp");
+        assert_eq!(service.address, "192.168.1.116:5555");
+        assert!(is_connect_service(&service.kind));
+    }
+
+    #[test]
+    fn connect_service_covers_both_kinds_only() {
+        assert!(is_connect_service("_adb-tls-connect._tcp"));
+        assert!(is_connect_service("_adb-tls-connect._tcp."));
+        assert!(is_connect_service("_adb._tcp"));
+        assert!(is_connect_service("_adb._tcp."));
+        // 配对端口连不上，必须排除。
+        assert!(!is_connect_service("_adb-tls-pairing._tcp"));
+        assert!(!is_connect_service(""));
     }
 }
 
