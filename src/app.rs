@@ -48,11 +48,17 @@ enum Msg {
         /// 这一轮没拿到有效结果（adb 报错或超时），设备列表不可信。
         stalled: bool,
     },
-    /// `manual` 表示是用户点了刷新按钮，还是 30 秒的自动节流扫的。
+    /// `manual` 表示是用户点了刷新按钮，还是自动节流扫的。
     Mdns {
         result: Result<Vec<adb::MdnsService>, String>,
         manual: bool,
+        /// 失败时顺手做的诊断（后端字段 + Bonjour 状态），成功时为 None。
+        diagnosis: Option<adb::MdnsDiagnosis>,
     },
+    /// 重启 adb server 的结果（只有用户点「重启 adb server」才会有）。
+    ServerRestarted { ok: bool, text: String },
+    /// adb 环境检测的结果（打开「环境」对话框或点「重新检测」时回包）。
+    AdbEnv { tag: u64, report: Box<adb::EnvReport> },
     Packages {
         serial: String,
         list: Vec<String>,
@@ -115,6 +121,10 @@ enum UpdateState {
 
 /// 二维码能用的时间。手机那边的配对弹窗开太久就失效了，这里给一致的 2 分钟。
 const QR_TTL: Duration = Duration::from_secs(120);
+
+/// 「排查」对话框里给用户自己执行的命令：程序只负责复制，不代跑、不改系统服务。
+const MDNS_HELP_COMMANDS: &str = "sc.exe query \"Bonjour Service\"\n\
+sc.exe start \"Bonjour Service\"\nadb kill-server\nadb start-server\nadb mdns services";
 
 /// 主界面外层内边距（左右各一份）。
 const PANE_PAD: f32 = 10.0;
@@ -187,6 +197,12 @@ pub struct AdbTools {
     mdns_note: Option<String>,
     /// 是否已经扫过至少一次，没扫过就别在标题右侧写「发现 0 台」。
     mdns_scanned: bool,
+    /// 最近一次失败的归类；成功就清空。`mdns_note` 是它的展示文案。
+    mdns_issue: Option<adb::MdnsIssue>,
+    /// 失败时抓到的后端字段与 Bonjour 状态，给「排查」对话框用（只读展示）。
+    mdns_diag: Option<adb::MdnsDiagnosis>,
+    /// 连续失败次数：决定自动扫描退到多慢。
+    mdns_fail_streak: u32,
 
     tasks: Vec<CmdTask>,
     files: Vec<PathBuf>,
@@ -200,7 +216,7 @@ pub struct AdbTools {
     refreshing: bool,
     scanning: bool,
     last_refresh: Instant,
-    last_scan: Instant,
+    mdns_next_scan: Instant,
     refresh_due: bool,
     /// adb server 卡死过（最近一次轮询拿不到有效结果）。只在状态翻转时提示一次。
     adb_stalled: bool,
@@ -272,6 +288,12 @@ pub struct AdbTools {
     dl_tag: u64,
     /// 正在下载时给后台线程留的取消开关。
     dl_cancel: Option<Arc<AtomicBool>>,
+
+    /// 「环境」对话框的检测结果；打开对话框或点「重新检测」才开始探测。
+    env_report: Option<adb::EnvReport>,
+    env_probing: bool,
+    /// 探测会话编号：连点重新检测时，旧线程的回包按编号丢掉。
+    env_tag: u64,
 }
 
 impl AdbTools {
@@ -296,6 +318,9 @@ impl AdbTools {
             mdns: Vec::new(),
             mdns_note: None,
             mdns_scanned: false,
+            mdns_issue: None,
+            mdns_diag: None,
+            mdns_fail_streak: 0,
             tasks: Vec::new(),
             files: initial_files.into_iter().filter(|path| path.is_file()).collect(),
             tx,
@@ -306,7 +331,7 @@ impl AdbTools {
             refreshing: false,
             scanning: false,
             last_refresh: Instant::now() - Duration::from_secs(60),
-            last_scan: Instant::now() - Duration::from_secs(60),
+            mdns_next_scan: Instant::now() - Duration::from_secs(60),
             refresh_due: false,
             adb_stalled: false,
             pair_ip: String::new(),
@@ -344,6 +369,9 @@ impl AdbTools {
             update_manual: false,
             dl_tag: 0,
             dl_cancel: None,
+            env_report: None,
+            env_probing: false,
+            env_tag: 0,
         }
     }
 
@@ -505,7 +533,7 @@ impl AdbTools {
         if due && !self.refreshing {
             self.refresh(false);
         }
-        if self.last_scan.elapsed() > Duration::from_secs(30) {
+        if Instant::now() >= self.mdns_next_scan {
             self.scan_mdns(false);
         }
         self.load_packages();
@@ -574,16 +602,117 @@ impl AdbTools {
             return;
         }
         self.scanning = true;
-        self.last_scan = Instant::now();
+        // 下一次自动扫描按当前失败次数算：连败两次之后退到 5 分钟，
+        // 免得在「后端已经挂了」的环境里每 30 秒白卡 6 秒。手动刷新不受影响。
+        self.mdns_next_scan = Instant::now() + scan_interval(self.mdns_fail_streak);
         let adb = self.adb.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
             let result = adb.mdns();
-            let _ = tx.send(Msg::Mdns { result, manual });
+            // 失败才诊断：成功路径一次都不多花。
+            let diagnosis = match &result {
+                Err(err) => Some(adb.diagnose_mdns(err)),
+                Ok(_) => None,
+            };
+            let _ = tx.send(Msg::Mdns {
+                result,
+                manual,
+                diagnosis,
+            });
             if let Some(waker) = waker {
                 waker.wake();
             }
         });
+    }
+
+    /// 重启 adb server（用户确认后才走）：kill 再 start，当前无线连接会断。
+    fn restart_adb_server(&mut self) {
+        let adb = self.adb.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let out = adb.restart_server();
+            let _ = tx.send(Msg::ServerRestarted {
+                ok: !out.failed(),
+                text: out.text(),
+            });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+
+    /// 跑一轮 adb 环境检测：PATH 里有哪些 adb、各自版本、正在运行的 server 是什么版本。
+    ///
+    /// 探测放在后台线程：候选多时要跑好几个 `adb version`，加上一次 `server-status`，
+    /// 在界面线程里做会让对话框开一半定住。
+    fn detect_adb_env(&mut self) {
+        self.env_probing = true;
+        self.env_tag += 1;
+        let tag = self.env_tag;
+        let adb = self.adb.clone();
+        let bundled = resolve_tool("", "adb", "platform-tools", "adb.exe");
+        let explicit = self.cfg.adb_path.clone();
+        let (tx, waker) = (self.tx.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let report = adb::probe_env(&adb, bundled.as_deref(), &explicit);
+            let _ = tx.send(Msg::AdbEnv {
+                tag,
+                report: Box::new(report),
+            });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+
+    /// 切换执行 adb 命令时用的文件：`key` 是候选路径，空串表示回到「自动查找」。
+    fn use_adb(&mut self, key: &str) {
+        let key = key.trim();
+        if key == self.cfg.adb_path.trim() {
+            return;
+        }
+        if !key.is_empty() && !Path::new(key).is_file() {
+            self.notice(format!("这个 adb 已经不在了：{key}"), true);
+            return;
+        }
+        // 切换前先从上一轮检测里把版本捡出来：切完报告就作废了。
+        let entry = self.env_report.as_ref().and_then(|report| {
+            if key.is_empty() {
+                report.active_entry()
+            } else {
+                report.candidates.iter().find(|candidate| candidate.path == key)
+            }
+        });
+        let version = entry.and_then(|entry| entry.version.as_ref().ok()).cloned();
+        let server_version = self.env_report.as_ref().and_then(|report| match &report.server {
+            adb::ServerProbe::Running(status) => status.version.clone(),
+            _ => None,
+        });
+
+        self.cfg.adb_path = key.to_string();
+        store::save(&self.cfg);
+        let exe = resolve_tool(&self.cfg.adb_path, "adb", "platform-tools", "adb.exe")
+            .unwrap_or_else(|| "adb".to_string());
+        self.adb = Adb::new(exe.clone());
+
+        let head = match &version {
+            Some(version) => format!("已切换到 adb {}", version.label()),
+            None if key.is_empty() => "已改回自动查找 adb".to_string(),
+            None => "已切换 adb".to_string(),
+        };
+        // server 是全局的：版本对不上时，下一条命令会让它按新版本重启。
+        let mismatch = matches!(
+            (&version, &server_version),
+            (Some(version), Some(server)) if &version.protocol != server
+        );
+        let tail = if mismatch {
+            "；server 会按新版本重启，无线连接需要重连"
+        } else {
+            ""
+        };
+        self.notice(format!("{head}（{}）{tail}", short_path(&exe)), false);
+        self.detect_adb_env();
+        self.refresh(true);
     }
 
     fn push_task(&mut self, cmd: String) -> u64 {
@@ -674,7 +803,11 @@ impl AdbTools {
                         .filter(|serial| self.connected.iter().any(|d| &d.serial == serial));
                     self.merge_history();
                 }
-                Msg::Mdns { result, manual } => {
+                Msg::Mdns {
+                    result,
+                    manual,
+                    diagnosis,
+                } => {
                     self.scanning = false;
                     match result {
                         Ok(services) => {
@@ -708,6 +841,11 @@ impl AdbTools {
                                 .filter(|device| !mdns_already_connected(device, &self.connected))
                                 .count();
                             self.mdns_note = None;
+                            self.mdns_issue = None;
+                            self.mdns_diag = None;
+                            self.mdns_fail_streak = 0;
+                            // 恢复正常后自动扫描也要从「5 分钟」回到 30 秒，别一直慢着。
+                            self.mdns_next_scan = Instant::now() + scan_interval(0);
                             self.mdns_scanned = true;
                             self.mdns = list;
                             if manual {
@@ -715,22 +853,51 @@ impl AdbTools {
                             }
                         }
                         Err(err) => {
-                            let first = err.lines().next().unwrap_or("mDNS 不可用").to_string();
-                            self.mdns_note = Some(format!("mDNS：{first}"));
+                            // 用诊断给出的一句话结论；拿不到诊断（理论上不会）才退回 adb 原文。
+                            let summary = diagnosis
+                                .as_ref()
+                                .map(|diag| diag.issue.summary())
+                                .unwrap_or_else(|| {
+                                    err.lines().next().unwrap_or("mDNS 不可用").trim().to_string()
+                                });
+                            self.mdns_note = Some(format!("mDNS 不可用：{summary}"));
+                            self.mdns_issue = diagnosis.as_ref().map(|diag| diag.issue.clone());
+                            self.mdns_diag = diagnosis;
+                            self.mdns_fail_streak = self.mdns_fail_streak.saturating_add(1);
                             self.mdns_scanned = true;
                             // 自动扫描失败照旧清空；手动刷新失败保留上次结果，
                             // 免得点一下就以为设备全掉线了。
                             if !manual {
                                 self.mdns.clear();
                             } else {
-                                self.notice(format!("mDNS 刷新失败：{first}"), true);
+                                self.notice(format!("mDNS 刷新失败：{summary}"), true);
                             }
                         }
+                    }
+                }
+                Msg::ServerRestarted { ok, text } => {
+                    if ok {
+                        self.notice("adb server 已重启", false);
+                        // server 是新起的，mDNS 后端也重新建了一次：清掉失败计数，立刻再扫。
+                        self.mdns_fail_streak = 0;
+                        self.refresh_due = true;
+                        self.scan_mdns(true);
+                    } else {
+                        let first = text.lines().next().unwrap_or("adb server 重启失败");
+                        self.notice(format!("adb server 重启失败：{first}"), true);
                     }
                 }
                 Msg::Packages { serial, list } => {
                     self.pkg_requests.remove(&serial);
                     self.packages.insert(serial, list);
+                }
+                Msg::AdbEnv { tag, report } => {
+                    // 连点「重新检测」时只认最后一次的结果。
+                    if tag != self.env_tag {
+                        continue;
+                    }
+                    self.env_probing = false;
+                    self.env_report = Some(*report);
                 }
                 Msg::UpdateChecked(result) => {
                     let manual = std::mem::take(&mut self.update_manual);
@@ -1344,9 +1511,16 @@ impl AdbTools {
             started: Instant::now(),
             cancel: cancel.clone(),
         });
+        // mDNS 已经知道不可用时，先把原因写在状态行上：别让用户对着二维码干等两分钟。
+        let status = match &self.mdns_issue {
+            Some(issue) if issue.needs_system_fix() => {
+                format!("无法自动发现手机：{}", issue.summary())
+            }
+            _ => "等待手机扫码…".to_string(),
+        };
         self.qr_view = Some(QrView {
             image,
-            status: "等待手机扫码…".to_string(),
+            status,
             error: false,
             done: false,
             expires_at: Instant::now() + QR_TTL,
@@ -1367,23 +1541,49 @@ impl AdbTools {
             };
 
             // 一、等手机扫码后广播配对服务。手机那边扫码到点确定有几十秒延迟，
-            // 这边耐心等二维码的整个有效期。
+            // 这边耐心等二维码的整个有效期；但 mDNS 本身坏掉时要立刻认输，
+            // 不能空转两分钟 —— 手动配对（`adb pair ip:port 码`）不走 mDNS，随时可用。
             let deadline = Instant::now() + QR_TTL;
             let mut address: Option<String> = None;
+            let mut fail_streak = 0usize;
+            // 正常 700ms 一次；失败后退到 2 秒，成功一次即复位。
+            let mut wait;
             while Instant::now() < deadline {
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                if let Ok(services) = adb.mdns() {
-                    if let Some(found) = services.iter().find(|item| {
-                        item.kind.contains("_adb-tls-pairing")
-                            && item.instance.starts_with(&service)
-                    }) {
-                        address = Some(found.address.clone());
-                        break;
+                match adb.mdns() {
+                    Ok(services) => {
+                        fail_streak = 0;
+                        wait = Duration::from_millis(700);
+                        if let Some(found) = services.iter().find(|item| {
+                            item.kind.contains("_adb-tls-pairing")
+                                && item.instance.starts_with(&service)
+                        }) {
+                            address = Some(found.address.clone());
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        fail_streak += 1;
+                        let issue = adb.diagnose_mdns(&err).issue;
+                        if qr_should_abort(fail_streak, Some(&issue)) {
+                            report(
+                                None,
+                                Some((
+                                    false,
+                                    format!(
+                                        "无法通过 mDNS 发现手机：{}。请点「改用配对码」，用手机无线调试页上的 IP:端口和 6 位码配对。",
+                                        issue.summary()
+                                    ),
+                                )),
+                            );
+                            return;
+                        }
+                        wait = Duration::from_secs(2);
                     }
                 }
-                thread::sleep(Duration::from_millis(700));
+                thread::sleep(wait);
             }
             let Some(address) = address else {
                 // 过期由界面上的倒计时负责提示，这里安静退出。
@@ -1837,7 +2037,16 @@ impl AdbTools {
         } else {
             short_path(&self.adb.exe)
         };
-        let tip = format!("adb: {adb_text} · scrcpy: {scrcpy_text}");
+        // 检测过就把版本也带上：排查「同名不同版」时这一行最有用。
+        let tip = match self.env_versions_tip() {
+            Some((client, server)) => {
+                let server = server
+                    .map(|version| format!(" · server {version}"))
+                    .unwrap_or_default();
+                format!("adb {client}（{adb_text}）{server} · scrcpy: {scrcpy_text}")
+            }
+            None => format!("adb: {adb_text} · scrcpy: {scrcpy_text}"),
+        };
         if ui
             .button("环境")
             .icon(if adb_missing {
@@ -1851,10 +2060,28 @@ impl AdbTools {
             .clicked()
         {
             ui.open_dialog("env");
+            // 每次打开都重测一次：PATH 和 server 都可能在这中间变过。
+            if !self.env_probing {
+                self.detect_adb_env();
+            }
         }
         if self.scrcpy_exe.is_none() {
             ui.text("scrcpy 未找到").text_sm().text_color(theme.warning);
         }
+    }
+
+    /// 顶栏 tooltip 用的版本信息：`(客户端, server)`，没检测过返回 `None`。
+    fn env_versions_tip(&self) -> Option<(String, Option<String>)> {
+        let report = self.env_report.as_ref()?;
+        let client = report
+            .active_entry()
+            .and_then(|entry| entry.version.as_ref().ok())
+            .map(|version| version.label())?;
+        let server = match &report.server {
+            adb::ServerProbe::Running(status) => status.version.clone(),
+            _ => None,
+        };
+        Some((client, server))
     }
 
     /// 顶栏右侧的资源管理器右键菜单入口：图标带状态（勾 = 已注册，加号 = 没装），
@@ -1989,6 +2216,16 @@ impl AdbTools {
                                             .text_sm()
                                             .text_color(theme.muted_foreground);
                                     }
+                                    if self.mdns_issue.is_some()
+                                        && ui
+                                            .button("排查")
+                                            .ghost()
+                                            .small()
+                                            .tooltip("看 mDNS 不可用的原因")
+                                            .clicked()
+                                    {
+                                        ui.open_dialog("mdns_help");
+                                    }
                                     if ui
                                         .button("")
                                         .ghost()
@@ -2004,14 +2241,17 @@ impl AdbTools {
                                 });
                             });
                             if mdns.is_empty() {
-                                // 列表为空有两种原因：真的没扫到，或者扫到的都连上了。
-                                ui.text(if self.mdns.is_empty() {
+                                // 列表为空有三种原因：mDNS 坏了、真的没扫到、扫到的都连上了。
+                                let hint = if self.mdns_issue.is_some() {
+                                    "mDNS 不可用，点上面的「排查」看原因；也可以直接用手动配对"
+                                } else if self.mdns.is_empty() {
                                     "没发现开启无线调试的设备，点右上角刷新重扫"
                                 } else {
                                     "发现的设备都已经连接"
-                                })
-                                .text_sm()
-                                .text_color(theme.muted_foreground);
+                                };
+                                ui.text(hint)
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground);
                             }
                             for device in &mdns {
                                 self.device_row(ui, device);
@@ -3026,6 +3266,7 @@ impl AdbTools {
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
         // 二维码配对。画面先克隆出来，闭包里就不借 self 了。
         let qr_view = self.qr_view.clone();
+        let mdns_issue = self.mdns_issue.clone();
         let mut qr_regen = false;
         let mut qr_use_code = false;
         let mut qr_close = false;
@@ -3086,13 +3327,31 @@ impl AdbTools {
                             .text_color(theme.muted_foreground);
                     }
                 }
+                if let Some(issue) = &mdns_issue {
+                    // mDNS 坏掉时扫码这条路注定等不到：把原因摆出来，主按钮直接换成手动配对。
+                    ui.text(format!(
+                        "mDNS 不可用（{}）：建议直接改用配对码",
+                        issue.summary()
+                    ))
+                    .text_sm()
+                    .text_color(theme.warning);
+                }
                 let finished = qr_view.as_ref().is_some_and(|view| view.done);
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("Cancel").outline().clicked() {
-                        qr_close = true;
-                    }
-                    if ui.button("改用配对码").ghost().clicked() {
-                        qr_use_code = true;
+                    if mdns_issue.is_some() {
+                        if ui.button("改用配对码").primary().clicked() {
+                            qr_use_code = true;
+                        }
+                        if ui.button("Cancel").outline().clicked() {
+                            qr_close = true;
+                        }
+                    } else {
+                        if ui.button("Cancel").outline().clicked() {
+                            qr_close = true;
+                        }
+                        if ui.button("改用配对码").ghost().clicked() {
+                            qr_use_code = true;
+                        }
                     }
                     if !finished && ui.button("重新生成").outline().clicked() {
                         qr_regen = true;
@@ -3108,6 +3367,10 @@ impl AdbTools {
         } else if qr_use_code {
             self.cancel_qr();
             ui.close_dialog("pair_qr");
+            // 手动配对要先有手机地址：输入框空着就填上面那台，省一次复制。
+            if self.pair_ip.trim().is_empty() {
+                self.pair_ip = self.ip.trim().to_string();
+            }
             ui.open_dialog("pair");
         } else if qr_close {
             self.cancel_qr();
@@ -3118,6 +3381,10 @@ impl AdbTools {
         ui.dialog("pair").title("Pair with device").children(|ui| {
             let theme = ui.theme();
             ui.text("Android 11+：设置 → 无线调试 → 使用配对码配对")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            // 这条路不经过 mDNS：Bonjour 停了、adb 的 mDNS 后端卡死，也只有它能配对成功。
+            ui.text("adb pair 不走 mDNS，mDNS 不可用时用这个")
                 .text_sm()
                 .text_color(theme.muted_foreground);
             ui.text_input(&mut self.pair_ip)
@@ -3142,6 +3409,103 @@ impl AdbTools {
             let host = self.pair_ip.clone();
             let code = self.pair_code.clone();
             self.pair_now(host, code);
+        }
+
+        // mDNS 排查：只读展示诊断结果，命令让用户自己复制执行。
+        let diag = self.mdns_diag.clone();
+        let mut copy_mdns_cmds = false;
+        let mut ask_restart = false;
+        ui.dialog("mdns_help")
+            .title("mDNS 排查")
+            .children(|ui| {
+                let theme = ui.theme();
+                match &diag {
+                    Some(diag) => {
+                        ui.text(format!("结论：{}", diag.issue.summary()))
+                            .text_sm()
+                            .text_color(theme.warning);
+                        ui.text(format!(
+                            "后端 {} · mdns_enabled {} · Bonjour {}",
+                            diag.status.mdns_backend.as_deref().unwrap_or("未知"),
+                            match diag.status.mdns_enabled {
+                                Some(true) => "true",
+                                Some(false) => "false",
+                                None => "未知",
+                            },
+                            diag.bonjour.label()
+                        ))
+                        .text_sm()
+                        .mono()
+                        .text_color(theme.muted_foreground);
+                    }
+                    None => {
+                        ui.text("还没抓到诊断信息：先点一次刷新，再回来看这里")
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                }
+                ui.text("下面几行需要你自己在终端里执行（程序不会替你改系统服务）")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                ui.text(MDNS_HELP_COMMANDS)
+                    .text_sm()
+                    .mono()
+                    .w_fill()
+                    .selectable();
+                let restart_helps = diag
+                    .as_ref()
+                    .map(|diag| !diag.issue.needs_system_fix())
+                    .unwrap_or(true);
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui.button("关闭").outline().clicked() {
+                        ui.close_dialog("mdns_help");
+                    }
+                    if ui.button("复制命令").ghost().icon(IconName::Copy).clicked() {
+                        copy_mdns_cmds = true;
+                    }
+                    if ui
+                        .button("重启 adb server")
+                        .primary()
+                        .disabled(!restart_helps)
+                        .tooltip(if restart_helps {
+                            "会断开当前无线连接，重连一次即可"
+                        } else {
+                            "这类原因重启 server 也没用，先按上面的命令处理"
+                        })
+                        .clicked()
+                    {
+                        ask_restart = true;
+                    }
+                });
+            });
+        if copy_mdns_cmds {
+            ui.copy_text(MDNS_HELP_COMMANDS);
+            self.notice("已复制排查命令", false);
+        }
+        if ask_restart {
+            ui.open_dialog("mdns_restart");
+        }
+
+        let mut restart_now = false;
+        ui.dialog("mdns_restart")
+            .title("重启 adb server？")
+            .children(|ui| {
+                let theme = ui.theme();
+                ui.text("会断开当前所有无线连接，重新 connect 一次即可。mDNS 后端是 server 里的单例，只有重建 server 才会重连。")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui.button("Cancel").outline().clicked() {
+                        ui.close_dialog("mdns_restart");
+                    }
+                    if ui.button("重启").primary().clicked() {
+                        restart_now = true;
+                        ui.close_dialog("mdns_restart");
+                    }
+                });
+            });
+        if restart_now {
+            self.restart_adb_server();
         }
 
         let mut rename_now = false;
@@ -3367,20 +3731,234 @@ impl AdbTools {
             );
         }
 
-        // 顶栏「环境」按钮点开的：adb / scrcpy 到底用的哪个文件。
+        // 顶栏「环境」按钮点开的：adb 环境检测（版本 / 来源 / 切换）、scrcpy 路径、托盘开关。
         let adb_exe = self.adb.exe.clone();
         let scrcpy_exe = self.scrcpy_exe.clone();
+        let report = self.env_report.clone();
+        let probing = self.env_probing;
+        // 单选的值就是候选路径，空串代表「自动」。配置里写的路径已经被删掉时回落到「自动」，
+        // 免得界面上选中一条根本用不上的路径；只有用户真的点了圆点才切换（认 changed）。
+        let configured = self.cfg.adb_path.trim().to_string();
+        let mut chosen = if configured.is_empty() || Path::new(&configured).is_file() {
+            configured
+        } else {
+            String::new()
+        };
         let mut env_redetect = false;
+        let mut env_switch: Option<String> = None;
         ui.dialog("env").title("环境").children(|ui| {
             let theme = ui.theme();
-            ui.text("adb（必需）")
-                .text_sm()
-                .text_color(theme.muted_foreground);
+
+            // ———— adb 环境检测 ————
+            ui.row().w_fill().items_center().justify_between().children(|ui| {
+                ui.text("adb 环境检测").font_medium();
+                if probing {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        ui.spinner();
+                        ui.text("检测中…")
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    });
+                }
+            });
+
+            // 当前使用：哪条路径、跑出来什么版本。
+            let active_version = report
+                .as_ref()
+                .and_then(|report| report.active_entry())
+                .map(|entry| entry.version.clone());
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text("当前使用")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                match &active_version {
+                    Some(Ok(version)) => {
+                        ui.text(version.label())
+                            .text_sm()
+                            .font_medium()
+                            .text_color(theme.success);
+                    }
+                    Some(Err(err)) => {
+                        ui.text(format!("无法运行：{err}"))
+                            .text_sm()
+                            .text_color(theme.danger);
+                    }
+                    None => {
+                        ui.text(if probing { "正在读版本…" } else { "版本未知" })
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                }
+            });
             ui.text(adb_exe.clone())
                 .text_sm()
                 .mono()
                 .w_fill()
                 .selectable();
+            if adb_exe.eq_ignore_ascii_case("adb") {
+                ui.text("PATH 里也没有 adb，设备相关功能不可用")
+                    .text_sm()
+                    .text_color(theme.danger);
+            }
+
+            // 正在运行的 server：端口通不通、版本、mDNS 后端。
+            let endpoint = report.as_ref().map(|report| report.endpoint_label());
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text("adb server")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                match (report.as_ref().map(|report| &report.server), &endpoint) {
+                    (Some(adb::ServerProbe::Running(status)), Some(endpoint)) => {
+                        let version = status.version.as_deref().unwrap_or("未知");
+                        ui.text(format!("运行中 · 版本 {version} · {endpoint}"))
+                            .text_sm()
+                            .text_color(theme.success);
+                    }
+                    (Some(adb::ServerProbe::NotRunning), Some(endpoint)) => {
+                        ui.text(format!("未运行（{endpoint}；下一条 adb 命令会自动启动）"))
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                    (Some(adb::ServerProbe::Failed(err)), Some(endpoint)) => {
+                        ui.text(format!("{endpoint} 通着，但查不到版本：{err}"))
+                            .text_sm()
+                            .text_color(theme.warning);
+                    }
+                    (Some(_), None) | (None, _) => {
+                        ui.text(if probing { "正在查询…" } else { "未知" })
+                            .text_sm()
+                            .text_color(theme.muted_foreground);
+                    }
+                }
+            });
+            if let Some(report) = &report {
+                if let adb::ServerProbe::Running(status) = &report.server {
+                    // server 自己报的 exe 路径：排查「换过 adb 但 server 还是老的」最直接。
+                    if let Some(exe) = &status.executable {
+                        ui.text(format!("server 程序 {exe}"))
+                            .text_sm()
+                            .mono()
+                            .w_fill()
+                            .selectable()
+                            .text_color(theme.muted_foreground);
+                    }
+                    let backend = status.mdns_backend.as_deref().unwrap_or("未知");
+                    let usb = status.usb_backend.as_deref().unwrap_or("未知");
+                    let enabled = match status.mdns_enabled {
+                        Some(true) => "true",
+                        Some(false) => "false",
+                        None => "未知",
+                    };
+                    ui.text(format!(
+                        "USB 后端 {usb} · mDNS 后端 {backend} · mdns_enabled {enabled}"
+                    ))
+                    .text_sm()
+                    .mono()
+                    .text_color(theme.muted_foreground);
+                    let client = report
+                        .active_entry()
+                        .and_then(|entry| entry.version.as_ref().ok());
+                    if let (Some(client), Some(server)) = (client, &status.version) {
+                        // 35 起的 server 报构建版本（`35.0.2`），更老的报协议版本（`1.0.41`），两种都比一遍。
+                        let same_build = client
+                            .build
+                            .as_deref()
+                            .map(|build| build.split('-').next() == Some(server.as_str()))
+                            .unwrap_or(false);
+                        if !same_build && &client.protocol != server {
+                            ui.text(format!(
+                                "当前客户端 {} 和 server {server} 不是同一个版本，下一条命令会重启 server（无线连接会断，重连一次即可）",
+                                client.label()
+                            ))
+                            .text_sm()
+                            .text_color(theme.warning);
+                        }
+                    }
+                }
+            }
+
+            ui.separator();
+            ui.text("检测到的 adb（点一个就切换执行命令用的）")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            match &report {
+                Some(report) => {
+                    let server_exe = match &report.server {
+                        adb::ServerProbe::Running(status) => status.executable.clone(),
+                        _ => None,
+                    };
+                    ui.scroll().w_fill().h(150).children(|ui| {
+                        ui.column().w_fill().gap(6).children(|ui| {
+                            // 「自动」：tool.adb 留空，按原来的查找顺序解析。
+                            ui.row().w_fill().gap(8).children(|ui| {
+                                if ui.radio(&mut chosen, String::new(), "").changed() {
+                                    env_switch = Some(String::new());
+                                }
+                                ui.column().w_fill().gap(1).children(|ui| {
+                                    ui.text("自动（随包 → 工程目录 → PATH）").text_sm();
+                                    ui.text("留空 tool.adb，按原查找顺序解析")
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground);
+                                });
+                            });
+                            for entry in &report.candidates {
+                                let key = entry.path.clone();
+                                let ok = entry.version.is_ok();
+                                let mut detail = match &entry.version {
+                                    Ok(version) => format!(
+                                        "{} · {}",
+                                        version.short(),
+                                        entry.origins.join(" · ")
+                                    ),
+                                    Err(err) => format!("无法运行：{err}"),
+                                };
+                                if entry.active {
+                                    detail.push_str(" · 当前使用");
+                                }
+                                if let Some(server_exe) = &server_exe {
+                                    if adb::same_file(server_exe, &entry.path) {
+                                        detail.push_str(" · 正在跑 server");
+                                    }
+                                }
+                                let color = if ok {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.danger
+                                };
+                                ui.row().w_fill().gap(8).children(|ui| {
+                                    if ui
+                                        .radio(&mut chosen, key.clone(), "")
+                                        .disabled(!ok)
+                                        .tooltip(key.clone())
+                                        .changed()
+                                    {
+                                        env_switch = Some(key.clone());
+                                    }
+                                    ui.column().w_fill().gap(1).children(|ui| {
+                                        ui.text(key.clone())
+                                            .text_sm()
+                                            .mono()
+                                            .w_fill()
+                                            .selectable();
+                                        ui.text(detail.clone()).text_sm().text_color(color);
+                                    });
+                                });
+                            }
+                        });
+                    });
+                }
+                None => {
+                    ui.text(if probing {
+                        "正在扫描 PATH 里的 adb…"
+                    } else {
+                        "还没有检测结果，点下面的「重新检测」"
+                    })
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                }
+            }
+
+            ui.separator();
             ui.text("scrcpy（投屏用）")
                 .text_sm()
                 .text_color(theme.muted_foreground);
@@ -3416,7 +3994,6 @@ impl AdbTools {
                 }
                 if ui.button("重新检测").primary().clicked() {
                     env_redetect = true;
-                    ui.close_dialog("env");
                 }
             });
         });
@@ -3427,7 +4004,11 @@ impl AdbTools {
             );
             self.scrcpy_exe = resolve_tool(&self.cfg.scrcpy_path, "scrcpy", "scrcpy", "scrcpy.exe");
             self.shell_menu = Some(shell_menu::status());
+            self.detect_adb_env();
             self.notice("已重新检测 adb / scrcpy", false);
+        }
+        if let Some(key) = env_switch {
+            self.use_adb(&key);
         }
 
         // 更新区：状态先克隆出来，闭包里就不借 self 了（同 qr_view / output_dialog）。
@@ -3722,7 +4303,7 @@ impl App for AdbTools {
                     // 藏着的这段时间没有帧，设备列表和 mDNS 都停在老状态上。
                     self.refresh_due = true;
                     self.last_refresh = Instant::now() - Duration::from_secs(60);
-                    self.last_scan = Instant::now() - Duration::from_secs(60);
+                    self.mdns_next_scan = Instant::now() - Duration::from_secs(60);
                 }
                 tray::Event::Quit => self.quit_pending = true,
             }
@@ -3844,6 +4425,27 @@ fn host_of(serial: &str) -> String {    serial
 /// `adb-xxxx-xxxx._adb-tls-connect._tcp` → `adb-xxxx-xxxx`（mDNS 实例名）。
 fn mdns_instance_of(serial: &str) -> Option<&str> {
     serial.split_once("._adb-tls-").map(|(instance, _)| instance)
+}
+
+/// 自动 mDNS 扫描的间隔：正常 30 秒一次；连续失败两次说明后端坏了，
+/// 退到 5 分钟，别在坏环境里每 30 秒白卡 6 秒。
+fn scan_interval(fail_streak: u32) -> Duration {
+    if fail_streak >= 2 {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(30)
+    }
+}
+
+/// 二维码配对要不要提前放弃。
+///
+/// Bonjour 类 / 被关掉这类原因是硬故障：第一次失败就没有继续等的意义，
+/// 直接让用户走手动配对；超时之类可能是偶发，给到第三次再放弃。
+fn qr_should_abort(fail_streak: usize, issue: Option<&adb::MdnsIssue>) -> bool {
+    match issue {
+        Some(issue) if issue.needs_system_fix() => fail_streak >= 1,
+        _ => fail_streak >= 3,
+    }
 }
 
 /// 这条 mDNS 发现是不是已经连着了：连着的那台可能是 ip:port，也可能是 mDNS 名字（无线调试）。
@@ -4070,20 +4672,10 @@ fn resolve_tool(explicit: &str, name: &str, subdir: &str, exe: &str) -> Option<S
 }
 
 fn which(name: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        for ext in ["exe", ""] {
-            let candidate = if ext.is_empty() {
-                dir.join(name)
-            } else {
-                dir.join(format!("{name}.{ext}"))
-            };
-            if candidate.is_file() {
-                return Some(candidate.display().to_string());
-            }
-        }
-    }
-    None
+    // PATH 扫描只有一份实现（环境检测要列出全部，这里只要第一个）。
+    adb::find_in_path(name)
+        .first()
+        .map(|path| path.display().to_string())
 }
 
 #[allow(dead_code)]
@@ -4094,6 +4686,34 @@ fn out_text(out: &Out) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 连败两次才退到 5 分钟：单次失败多半是偶发（手机刚好在断开重连）。
+    #[test]
+    fn scan_backs_off_after_two_failures() {
+        assert_eq!(scan_interval(0), Duration::from_secs(30));
+        assert_eq!(scan_interval(1), Duration::from_secs(30));
+        assert_eq!(scan_interval(2), Duration::from_secs(300));
+        assert_eq!(scan_interval(5), Duration::from_secs(300));
+    }
+
+    /// Bonjour 类硬故障第一次失败就该放弃扫码，别让用户等满 2 分钟；
+    /// 偶发超时给到第三次。
+    #[test]
+    fn qr_aborts_early_only_on_hard_failures() {
+        assert!(qr_should_abort(
+            1,
+            Some(&adb::MdnsIssue::BonjourStopped)
+        ));
+        assert!(qr_should_abort(
+            1,
+            Some(&adb::MdnsIssue::DisabledByEnv)
+        ));
+        assert!(!qr_should_abort(1, Some(&adb::MdnsIssue::Timeout)));
+        assert!(!qr_should_abort(2, Some(&adb::MdnsIssue::Timeout)));
+        assert!(qr_should_abort(3, Some(&adb::MdnsIssue::Timeout)));
+        assert!(!qr_should_abort(1, None));
+        assert!(qr_should_abort(3, None));
+    }
 
     #[test]
     fn split_host_port_only_accepts_real_addresses() {

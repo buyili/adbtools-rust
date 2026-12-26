@@ -74,6 +74,9 @@ fn is_transient(out: &Out) -> bool {
 const DEVICES_TIMEOUT: Duration = Duration::from_secs(6);
 /// 单台设备的信息补全 6 秒：`getprop` 串一次正常不到 1 秒。
 const ENRICH_TIMEOUT: Duration = Duration::from_secs(6);
+/// `adb server-status` 3 秒：正常是本地握手，几乎立刻返回；server 卡死时它也会挂，
+/// 所以必须有超时。
+const SERVER_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 从参数里取真正的子命令（跳过 `-s <serial>` / `-P <port>` 这类全局前缀），只给超时文案用。
 fn command_label(args: &[&str]) -> String {
@@ -351,6 +354,56 @@ settings get secure android_id";
         Ok(services)
     }
 
+    /// `adb server-status`：只关心 mDNS 相关的几行，用来判断后端是不是新实现。
+    ///
+    /// 正常是本地握手，几毫秒就回来；server 卡死时它也会挂，所以带 3 秒超时。
+    pub fn server_status(&self) -> ServerStatus {
+        self.server_status_result().unwrap_or_default()
+    }
+
+    /// `adb server-status` 的严格版：连不上 / 没有版本号都算失败，给「环境检测」用。
+    ///
+    /// 调用方要先确认 5037 端口通着再进来 —— 客户端发现 server 不在会顺手拉起一个，
+    /// 只是想知道「现在跑的是什么版本」的检测不该有这种副作用。
+    pub fn server_status_result(&self) -> Result<ServerStatus, String> {
+        let out = self.run_timeout(&["server-status"], SERVER_STATUS_TIMEOUT);
+        let text = out.text();
+        let status = parse_server_status(&text);
+        if status.version.is_some() {
+            return Ok(status);
+        }
+        let first = text
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("adb server-status 没有返回版本号")
+            .trim()
+            .to_string();
+        Err(first)
+    }
+
+    /// 重启 adb server（只在用户点按钮时走）。
+    ///
+    /// mDNS 后端是 server 进程里的单例，Bonjour 恢复之后不会自己重连，
+    /// 只有重建 server 才能重新接上 —— 代价是当前无线连接会断，需要重新 connect。
+    pub fn restart_server(&self) -> Out {
+        let _ = self.run_timeout(&["kill-server"], Duration::from_secs(10));
+        self.run_timeout(&["start-server"], Duration::from_secs(20))
+    }
+
+    /// mDNS 失败后的一次性诊断：后端是哪套、Bonjour 在不在，据此给结论。
+    ///
+    /// 只在失败路径调用（成功时一次也不查），所以多花这 3 秒不吃紧。
+    pub fn diagnose_mdns(&self, err: &str) -> MdnsDiagnosis {
+        let status = self.server_status();
+        let bonjour = bonjour_state();
+        let issue = classify_mdns_issue(err, &status, bonjour);
+        MdnsDiagnosis {
+            status,
+            bonjour,
+            issue,
+        }
+    }
+
     pub fn install(&self, serial: &str, apk: &str) -> Out {
         self.run_timeout(
             &["-s", serial, "install", "-r", apk],
@@ -459,7 +512,326 @@ settings get secure android_id";
     }
 }
 
+/// `adb version` 的解析结果。
+///
+/// 34 起的输出是 `Android Debug Bridge version 1.0.41` + `Version 35.0.2-12147458`，
+/// 更老的只有一行 `Revision 23c92a37e5a6-android`。两种写法都认，界面上统一显示成
+/// `1.0.41 · 35.0.2`。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdbVersion {
+    /// `Android Debug Bridge version 1.0.41` 里的 `1.0.41`。
+    pub protocol: String,
+    /// `Version` / `Revision` 那一行的第一个词（34 起是 `35.0.2-12147458`）。
+    pub build: Option<String>,
+    /// `Installed as <path>`，用来发现「同名 shim 指向另一个 adb」。
+    pub installed_as: Option<String>,
+}
+
+impl AdbVersion {
+    /// 构建版本（`35.0.2`）；老版本没有构建号时退回协议版本（`1.0.32`）。
+    pub fn short(&self) -> String {
+        match &self.build {
+            Some(build) => build.split('-').next().unwrap_or(build).to_string(),
+            None => self.protocol.clone(),
+        }
+    }
+
+    /// 界面上的短标签：`1.0.41 · 35.0.2`。
+    pub fn label(&self) -> String {
+        match &self.build {
+            Some(_) => format!("{} · {}", self.protocol, self.short()),
+            None => self.protocol.clone(),
+        }
+    }
+}
+
+/// 解析 `adb version` 的输出；没有 `Android Debug Bridge version` 行就当没认出来。
+pub fn parse_version(text: &str) -> Option<AdbVersion> {
+    let mut version = AdbVersion::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Android Debug Bridge version ") {
+            version.protocol = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("Version ") {
+            let token = rest.split_whitespace().next().unwrap_or("").trim();
+            if !token.is_empty() {
+                version.build = Some(token.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("Revision ") {
+            let token = rest.split_whitespace().next().unwrap_or("").trim();
+            if !token.is_empty() && version.build.is_none() {
+                version.build = Some(token.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("Installed as ") {
+            let path = rest.trim();
+            if !path.is_empty() {
+                version.installed_as = Some(path.to_string());
+            }
+        }
+    }
+    (!version.protocol.is_empty()).then_some(version)
+}
+
+/// adb server 的默认端口。
+const DEFAULT_SERVER_PORT: u16 = 5037;
+/// 单个候选跑 `adb version` 的超时：正常几十毫秒，坏掉的 exe 会一直挂着。
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+/// 候选上限：病态 PATH 里可能有几十个同名文件，全跑一遍太慢。
+const MAX_CANDIDATES: usize = 12;
+
+/// 一个检测到的 adb 候选文件。
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub path: String,
+    /// 这个文件是从哪几处找到的：`当前使用` / `随包` / `手动指定` / `PATH` / `ANDROID_HOME` …
+    pub origins: Vec<String>,
+}
+
+/// 候选 + 它跑出来的版本。
+#[derive(Debug, Clone)]
+pub struct ProbedCandidate {
+    pub path: String,
+    pub origins: Vec<String>,
+    /// 版本探测结果；`Err` 是能直接显示的一句话。
+    pub version: Result<AdbVersion, String>,
+    /// 这个候选就是程序当前在用的那个。
+    pub active: bool,
+}
+
+/// 正在运行的 adb server 的状态。
+#[derive(Debug, Clone)]
+pub enum ServerProbe {
+    /// 端口没通：server 没起来，下一次 adb 命令会自己拉起。
+    NotRunning,
+    Running(ServerStatus),
+    /// 端口通着但 `server-status` 谈不下来（卡死、权限不对）。
+    Failed(String),
+}
+
+/// 一次「adb 环境检测」的全部结果。
+#[derive(Debug, Clone)]
+pub struct EnvReport {
+    pub candidates: Vec<ProbedCandidate>,
+    pub server: ServerProbe,
+    /// TCP 预检用的端口；`None` 表示 server 走 socket 文件，不做预检。
+    pub port: Option<u16>,
+    /// `ADB_SERVER_SOCKET` 的原值，设置过才展示。
+    pub socket: Option<String>,
+}
+
+impl EnvReport {
+    pub fn active_entry(&self) -> Option<&ProbedCandidate> {
+        self.candidates.iter().find(|candidate| candidate.active)
+    }
+
+    /// server 位置的一行说明：`端口 5037` / `socket tcp:…`。
+    pub fn endpoint_label(&self) -> String {
+        match (&self.socket, self.port) {
+            (Some(socket), _) => format!("socket {socket}"),
+            (None, Some(port)) => format!("端口 {port}"),
+            (None, None) => format!("默认端口 {DEFAULT_SERVER_PORT}"),
+        }
+    }
+}
+
+/// 找出这台机器上所有能当 adb 用的文件，按重要性排序。
+///
+/// 顺序：当前使用 → 随包 → 手动指定 → PATH 各目录 → `ANDROID_HOME` → `ANDROID_SDK_ROOT`；
+/// 同一个文件（规范化路径相同）只留一行，来源合并成 `随包 · PATH` 这种标签。
+pub fn candidates(active: &str, bundled: Option<&str>, explicit: &str) -> Vec<Candidate> {
+    let mut raw: Vec<(String, String)> = Vec::new();
+    let active = active.trim();
+    if !active.is_empty() && !active.eq_ignore_ascii_case("adb") {
+        raw.push((active.to_string(), "当前使用".to_string()));
+    }
+    if let Some(bundled) = bundled {
+        raw.push((bundled.to_string(), "随包".to_string()));
+    }
+    let explicit = explicit.trim();
+    if !explicit.is_empty() {
+        raw.push((explicit.to_string(), "手动指定".to_string()));
+    }
+    for path in find_in_path("adb") {
+        raw.push((path.display().to_string(), "PATH".to_string()));
+    }
+    for (name, root) in [
+        ("ANDROID_HOME", std::env::var_os("ANDROID_HOME")),
+        ("ANDROID_SDK_ROOT", std::env::var_os("ANDROID_SDK_ROOT")),
+    ] {
+        let Some(root) = root else { continue };
+        let path = std::path::PathBuf::from(root)
+            .join("platform-tools")
+            .join("adb.exe");
+        if path.is_file() {
+            raw.push((path.display().to_string(), name.to_string()));
+        }
+    }
+    merge_candidates(raw)
+}
+
+/// 按规范化路径去重并合并来源标签，保持第一次出现的顺序。
+fn merge_candidates(raw: Vec<(String, String)>) -> Vec<Candidate> {
+    let mut merged: Vec<Candidate> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for (path, origin) in raw {
+        let key = path_key(&path);
+        match keys.iter().position(|existing| existing == &key) {
+            Some(index) => {
+                let origins = &mut merged[index].origins;
+                if !origins.iter().any(|existing| existing == &origin) {
+                    origins.push(origin);
+                }
+            }
+            None => {
+                keys.push(key);
+                merged.push(Candidate {
+                    path,
+                    origins: vec![origin],
+                });
+            }
+        }
+    }
+    merged
+}
+
+/// 去重用的键：能规范化就规范化（处理大小写、短路径），规范不了就按原文小写。
+fn path_key(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|real| real.display().to_string())
+        .unwrap_or_else(|_| path.to_string())
+        .to_lowercase()
+}
+
+/// 两个路径是不是同一个文件（大小写、短路径、相对写法都算同一份）。
+pub fn same_file(left: &str, right: &str) -> bool {
+    !left.trim().is_empty() && path_key(left) == path_key(right)
+}
+
+/// PATH 里所有叫这个名字的可执行文件。`app::which` 只要第一个，检测要全部。
+pub fn find_in_path(name: &str) -> Vec<std::path::PathBuf> {
+    let Some(path) = std::env::var_os("PATH") else {
+        return Vec::new();
+    };
+    find_in_path_var(&path, name)
+}
+
+fn find_in_path_var(path: &std::ffi::OsStr, name: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for dir in std::env::split_paths(path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for ext in ["exe", ""] {
+            let candidate = if ext.is_empty() {
+                dir.join(name)
+            } else {
+                dir.join(format!("{name}.{ext}"))
+            };
+            if candidate.is_file() {
+                found.push(candidate);
+            }
+        }
+    }
+    found
+}
+
+/// 跑一整轮检测：给每个候选读版本，再看一眼正在运行的 server。
+///
+/// 只在「打开环境对话框 / 点重新检测」时调用，放在后台线程里跑。
+pub fn probe_env(active: &Adb, bundled: Option<&str>, explicit: &str) -> EnvReport {
+    let active_key = path_key(&active.exe);
+    let mut probed = Vec::new();
+    for candidate in candidates(&active.exe, bundled, explicit)
+        .into_iter()
+        .take(MAX_CANDIDATES)
+    {
+        let is_active = path_key(&candidate.path) == active_key;
+        let version = probe_version(&candidate.path);
+        probed.push(ProbedCandidate {
+            path: candidate.path,
+            origins: candidate.origins,
+            version,
+            active: is_active,
+        });
+    }
+    let (server, port, socket) = probe_server(active);
+    EnvReport {
+        candidates: probed,
+        server,
+        port,
+        socket,
+    }
+}
+
+fn probe_version(path: &str) -> Result<AdbVersion, String> {
+    let out = Adb::new(path).run_timeout(&["version"], VERSION_TIMEOUT);
+    let text = out.text();
+    if let Some(version) = parse_version(&text) {
+        return Ok(version);
+    }
+    let first = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("adb version 没有任何输出")
+        .trim()
+        .to_string();
+    Err(first)
+}
+
+/// server 状态：先看端口通不通，通了才让 adb 去问版本。
+///
+/// 反过来做就有副作用了：客户端发现 server 不在会自顾自拉起一个，
+/// 只是「看一眼现在跑的是什么版本」的检测不该顺手改系统状态。
+fn probe_server(adb: &Adb) -> (ServerProbe, Option<u16>, Option<String>) {
+    let (port, socket) = server_target();
+    if let Some(port) = port {
+        if !port_open(port) {
+            return (ServerProbe::NotRunning, Some(port), socket);
+        }
+    }
+    match adb.server_status_result() {
+        Ok(status) => (ServerProbe::Running(status), port, socket),
+        Err(err) => (ServerProbe::Failed(err), port, socket),
+    }
+}
+
+/// server 在哪：`ADB_SERVER_SOCKET` 优先，其次 `ANDROID_ADB_SERVER_PORT`，默认 5037。
+fn server_target() -> (Option<u16>, Option<String>) {
+    server_target_from(
+        std::env::var("ADB_SERVER_SOCKET").ok(),
+        std::env::var("ANDROID_ADB_SERVER_PORT").ok(),
+    )
+}
+
+fn server_target_from(socket: Option<String>, port: Option<String>) -> (Option<u16>, Option<String>) {
+    if let Some(socket) = socket
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+    {
+        // `tcp:host:port` 还能当端口来探；unix socket 路径没法 TCP 预检，交给 adb 自己判断。
+        let port = socket
+            .strip_prefix("tcp:")
+            .and_then(|rest| rest.rsplit(':').next())
+            .and_then(|text| text.trim().parse::<u16>().ok());
+        return (port, Some(socket));
+    }
+    let port = port
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .and_then(|text| text.parse::<u16>().ok())
+        .unwrap_or(DEFAULT_SERVER_PORT);
+    (Some(port), None)
+}
+
+/// 本机端口通不通（server 只监听 127.0.0.1）。250ms 足够判断，不要拖住线程。
+fn port_open(port: u16) -> bool {
+    use std::net::{SocketAddr, TcpStream};
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
+}
+
 pub struct PairOutcome {
+
     pub ok: bool,
     pub message: String,
     pub serial: Option<String>,
@@ -471,6 +843,218 @@ pub struct MdnsService {
     pub address: String,
     /// mDNS 实例名，例如 `studio-ab12cd34` 或 `adb-bb0c022c-Pj0nX2`。
     pub instance: String,
+}
+
+/// `adb server-status` 的解析结果。
+///
+/// 新版本（35 起）会回一整套：`version` / `build` / `usb_backend` / `mdns_backend` /
+/// `mdns_enabled` / `executable_absolute_path`；老版本只回 `version`（值还是协议版本
+/// `1.0.41`，而新版这里给的是构建版本 `35.0.2`）。所以每个字段都是 `Option`，
+/// 缺字段就当这版 adb 不提供，别硬套。
+#[derive(Debug, Default, Clone)]
+pub struct ServerStatus {
+    /// server 报的版本：35 起是构建版本（`35.0.2`），更老的是协议版本（`1.0.41`）。
+    pub version: Option<String>,
+    /// 构建号（35 起有）。
+    pub build: Option<String>,
+    pub mdns_enabled: Option<bool>,
+    pub mdns_backend: Option<String>,
+    pub usb_backend: Option<String>,
+    /// server 进程自己的 exe 路径 —— 「现在跑的到底是哪个 adb」的最终答案。
+    pub executable: Option<String>,
+}
+
+/// Windows 上 Bonjour（mDNSResponder）服务的状态。**只读查询**，不启停、不改启动类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BonjourState {
+    /// 非 Windows，或者查询本身失败。
+    Unknown,
+    Running,
+    Stopped,
+    NotInstalled,
+}
+
+impl BonjourState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "未知",
+            Self::Running => "运行中",
+            Self::Stopped => "已停用",
+            Self::NotInstalled => "未安装",
+        }
+    }
+}
+
+/// mDNS 不可用的归类：决定界面上写哪句话、要不要直接推手动配对。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MdnsIssue {
+    /// 系统里根本没装 Bonjour，adb 的旧 mDNS 后端没有可用的守护进程。
+    BonjourMissing,
+    /// Bonjour 装了但被停用 —— adb server 里的 mDNS 后端会一直等一个不会来的答复。
+    BonjourStopped,
+    /// `adb server-status` 里 `mdns_enabled: false`，通常是 `ADB_MDNS=0`。
+    DisabledByEnv,
+    /// 后端还是 Bonjour（旧实现）：Bonjour 在跑也照样失败，升级 platform-tools 才是正解。
+    ObsoleteBackend,
+    /// 没有具体错误、就是超时（后端卡住）。
+    Timeout,
+    /// 其余情况保留 adb 的原文首行。
+    Other(String),
+}
+
+impl MdnsIssue {
+    /// 界面上展示的一句话结论，不带「mDNS」前缀（调用方统一加）。
+    pub fn summary(&self) -> String {
+        match self {
+            Self::BonjourMissing => "系统里没有 Bonjour 服务，adb 的 mDNS 发现无法工作".to_string(),
+            Self::BonjourStopped => "Bonjour 服务已停用，adb 的 mDNS 发现无法工作".to_string(),
+            Self::DisabledByEnv => "adb 的 mDNS 被环境变量 ADB_MDNS=0 关闭了".to_string(),
+            Self::ObsoleteBackend => "adb 还在用旧的 Bonjour mDNS 后端，建议升级随包的 platform-tools".to_string(),
+            Self::Timeout => "adb 的 mDNS 无响应（后端卡住，等不到结果）".to_string(),
+            Self::Other(text) => text.clone(),
+        }
+    }
+
+    /// 这类原因重启 adb server 也没用（要用户去动系统环境），界面上别再劝人点重启。
+    pub fn needs_system_fix(&self) -> bool {
+        matches!(
+            self,
+            Self::BonjourMissing | Self::BonjourStopped | Self::DisabledByEnv | Self::ObsoleteBackend
+        )
+    }
+}
+
+/// 一次 mDNS 失败的诊断结果：后端字段 + Bonjour 状态 + 结论。
+#[derive(Debug, Clone)]
+pub struct MdnsDiagnosis {
+    pub status: ServerStatus,
+    pub bonjour: BonjourState,
+    pub issue: MdnsIssue,
+}
+
+/// 解析 `adb server-status` 的文本；缺的字段留 `None`。
+pub fn parse_server_status(text: &str) -> ServerStatus {
+    let mut status = ServerStatus::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = unescape_status_value(value);
+        match key.trim() {
+            "version" => status.version = Some(value),
+            "build" => status.build = Some(value),
+            "mdns_enabled" => status.mdns_enabled = Some(value.eq_ignore_ascii_case("true")),
+            "mdns_backend" => status.mdns_backend = Some(value),
+            "usb_backend" => status.usb_backend = Some(value),
+            "executable_absolute_path" => status.executable = Some(value),
+            _ => {}
+        }
+    }
+    status
+}
+
+/// `server-status` 的值会带引号，路径里的反斜杠也被转义过（`D:\\Program Files\\…`）。
+///
+/// 不去掉的话，界面上会显示成两个反斜杠，跟候选列表里的路径对不上。
+fn unescape_status_value(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .replace("\\\\", "\\")
+        .replace("\\\"", "\"")
+}
+
+/// 把「扫描失败」归成一类原因。
+///
+/// 顺序有讲究：`mdns_enabled: false` 是硬结论，先认它；再看 adb 原文里有没有
+/// 「mdns daemon」这类只在 Bonjour 后端才会出现的字样；最后才按超时 / 原文兜底。
+pub fn classify_mdns_issue(err: &str, status: &ServerStatus, bonjour: BonjourState) -> MdnsIssue {
+    if status.mdns_enabled == Some(false) {
+        return MdnsIssue::DisabledByEnv;
+    }
+    let lower = err.to_ascii_lowercase();
+    let daemon_hint = lower.contains("mdns")
+        && (lower.contains("daemon")
+            || lower.contains("not running")
+            || lower.contains("failed to connect")
+            || lower.contains("service not running"));
+    // 34 以前的 adb 在 Windows 上就是 Bonjour 的客户端（`mdns_backend` 字段都没有），
+    // 显式写 BONJOUR 的也一样；OPENSCREEN / LIBADBMDNS 是编译进来的实现，跟 Bonjour 无关 ——
+    // 这两种后端下 Bonjour 停没停都不该往它身上赖。
+    let needs_bonjour = match status.mdns_backend.as_deref() {
+        None => true,
+        Some(backend) => backend.eq_ignore_ascii_case("BONJOUR"),
+    };
+    if needs_bonjour {
+        match bonjour {
+            BonjourState::NotInstalled => return MdnsIssue::BonjourMissing,
+            BonjourState::Stopped => return MdnsIssue::BonjourStopped,
+            BonjourState::Running | BonjourState::Unknown => {}
+        }
+    }
+    // Bonjour 在跑、或者后端明写着 BONJOUR 还失败：问题在后端本身，升级才是正解。
+    if needs_bonjour && (daemon_hint || status.mdns_backend.is_some()) {
+        return MdnsIssue::ObsoleteBackend;
+    }
+    // 内置后端却提到 mdns daemon：文案对不上，按「卡住」处理，别往 Bonjour 上引。
+    if daemon_hint {
+        return MdnsIssue::Timeout;
+    }
+    if lower.contains("超时") || lower.contains("timed out") || lower.contains("timeout") {
+        return MdnsIssue::Timeout;
+    }
+    let first = err.lines().next().unwrap_or("mDNS 不可用").trim();
+    MdnsIssue::Other(if first.is_empty() {
+        "mDNS 不可用".to_string()
+    } else {
+        first.to_string()
+    })
+}
+
+/// 查 `Bonjour Service` 的状态：只跑 `sc.exe query`，不改任何东西。
+///
+/// 服务名就是 `Bonjour Service`（Apple 的 mDNSResponder），不存在时 `sc.exe`
+/// 回 1060，这里据此区分「没装」和「装了被停」。
+#[cfg(windows)]
+pub fn bonjour_state() -> BonjourState {
+    use std::os::windows::process::CommandExt;
+
+    let spawned = Command::new("sc.exe")
+        .args(["query", "Bonjour Service"])
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let Ok(child) = spawned else {
+        return BonjourState::Unknown;
+    };
+    let Ok(output) = child.wait_with_output() else {
+        return BonjourState::Unknown;
+    };
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if text.contains("1060") {
+        return BonjourState::NotInstalled;
+    }
+    if text.contains("RUNNING") {
+        return BonjourState::Running;
+    }
+    if text.contains("STOPPED")
+        || text.contains("STOP_PENDING")
+        || text.contains("PAUSED")
+        || text.contains("START_PENDING")
+    {
+        return BonjourState::Stopped;
+    }
+    BonjourState::Unknown
+}
+
+#[cfg(not(windows))]
+pub fn bonjour_state() -> BonjourState {
+    BonjourState::Unknown
 }
 
 /// 解析 `adb devices -l` 的输出。
@@ -892,3 +1476,319 @@ mod mdns_tests {
         assert!(parse_mdns_line("").is_none());
     }
 }
+
+#[cfg(test)]
+mod mdns_diag_tests {
+    use super::{classify_mdns_issue, parse_server_status, BonjourState, MdnsIssue, ServerStatus};
+
+    /// 37.x 的 `adb server-status` 节选：两个 mDNS 字段都在，值可能带引号。
+    #[test]
+    fn parses_37_server_status() {
+        let status = parse_server_status(
+            "version: \"37.0.3\"\nmdns_backend: LIBADBMDNS\nmdns_enabled: true\n",
+        );
+        assert_eq!(status.version.as_deref(), Some("37.0.3"));
+        assert_eq!(status.mdns_backend.as_deref(), Some("LIBADBMDNS"));
+        assert_eq!(status.mdns_enabled, Some(true));
+    }
+
+    #[test]
+    fn parses_mdns_disabled() {
+        let status = parse_server_status("mdns_enabled: false\n");
+        assert_eq!(status.mdns_enabled, Some(false));
+        assert!(status.mdns_backend.is_none());
+    }
+
+    /// 真机实测（35.0.2）：版本是构建号，路径带引号且反斜杠被转义过。
+    #[test]
+    fn parses_35_server_status() {
+        let text = "usb_backend: NATIVE\n\
+                    mdns_backend: OPENSCREEN\n\
+                    version: \"35.0.2\"\n\
+                    build: \"12147458\"\n\
+                    executable_absolute_path: \"D:\\\\Program Files\\\\adbtools-rust\\\\bin\\\\tools\\\\platform-tools\\\\adb.exe\"\n\
+                    log_absolute_path: \"C:\\\\Users\\\\libuy\\\\AppData\\\\Local\\\\Temp\\\\adb.log\"\n\
+                    os: \"Windows 10.0.26300\"\n";
+        let status = parse_server_status(text);
+        assert_eq!(status.version.as_deref(), Some("35.0.2"));
+        assert_eq!(status.build.as_deref(), Some("12147458"));
+        assert_eq!(status.usb_backend.as_deref(), Some("NATIVE"));
+        assert_eq!(status.mdns_backend.as_deref(), Some("OPENSCREEN"));
+        assert_eq!(
+            status.executable.as_deref(),
+            Some("D:\\Program Files\\adbtools-rust\\bin\\tools\\platform-tools\\adb.exe")
+        );
+        assert_eq!(status.mdns_enabled, None);
+    }
+
+    /// 老版本 adb 只回 version，两个字段都得留 None，别误判成「被关掉」。
+    #[test]
+    fn old_adb_has_no_mdns_fields() {
+        let status = parse_server_status("version: 1.0.41\n");
+        assert_eq!(status.version.as_deref(), Some("1.0.41"));
+        assert!(status.mdns_enabled.is_none());
+        assert!(status.mdns_backend.is_none());
+    }
+
+    #[test]
+    fn empty_output_stays_empty() {
+        let status = parse_server_status("");
+        assert!(status.version.is_none());
+        assert!(status.mdns_enabled.is_none());
+        assert!(status.mdns_backend.is_none());
+    }
+
+    #[test]
+    fn disabled_by_env_wins() {
+        let status = ServerStatus {
+            mdns_enabled: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_mdns_issue("anything", &status, BonjourState::Running),
+            MdnsIssue::DisabledByEnv
+        );
+    }
+
+    /// Bonjour 停了时 adb 的原文里带 `mdns daemon` 一类字样，要归到「服务已停用」。
+    #[test]
+    fn bonjour_stopped_from_daemon_text() {
+        let err = "failed to connect to mdns daemon";
+        assert_eq!(
+            classify_mdns_issue(err, &ServerStatus::default(), BonjourState::Stopped),
+            MdnsIssue::BonjourStopped
+        );
+    }
+
+    #[test]
+    fn bonjour_missing_when_not_installed() {
+        let err = "failed to connect to mdns daemon";
+        assert_eq!(
+            classify_mdns_issue(err, &ServerStatus::default(), BonjourState::NotInstalled),
+            MdnsIssue::BonjourMissing
+        );
+    }
+
+    /// 纯超时（`run_timeout` 的文案）不该被当成 Bonjour 问题。
+    #[test]
+    fn timeout_text() {
+        assert_eq!(
+            classify_mdns_issue(
+                "adb mdns services 无响应（超时 6 秒）",
+                &ServerStatus::default(),
+                BonjourState::Running
+            ),
+            MdnsIssue::Timeout
+        );
+    }
+
+    #[test]
+    fn other_keeps_first_line() {
+        let issue = classify_mdns_issue(
+            "error: unknown host service 'mdns:services'",
+            &ServerStatus::default(),
+            BonjourState::Unknown,
+        );
+        assert_eq!(
+            issue,
+            MdnsIssue::Other("error: unknown host service 'mdns:services'".to_string())
+        );
+    }
+
+    /// 后端是编译进来的 openscreen 时，Bonjour 停不停与它无关：别把原因赖到 Bonjour 上。
+    /// （真机实测：35.0.2 + OPENSCREEN，Bonjour 已停用，`adb mdns services` 照常工作。）
+    #[test]
+    fn openscreen_ignores_bonjour_state() {
+        let status = ServerStatus {
+            mdns_backend: Some("OPENSCREEN".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_mdns_issue("adb mdns services 无响应（超时 6 秒）", &status, BonjourState::Stopped),
+            MdnsIssue::Timeout
+        );
+        assert_eq!(
+            classify_mdns_issue("failed to connect to mdns daemon", &status, BonjourState::Stopped),
+            MdnsIssue::Timeout
+        );
+    }
+
+    /// 老 adb 没有 `mdns_backend` 字段，Windows 上就是 Bonjour 客户端：服务停了就该这么报。
+    #[test]
+    fn old_adb_blames_stopped_bonjour() {
+        assert_eq!(
+            classify_mdns_issue("no result", &ServerStatus::default(), BonjourState::Stopped),
+            MdnsIssue::BonjourStopped
+        );
+    }
+
+    /// 后端是 `BONJOUR`、Bonjour 也在跑还失败：结论落在「后端过期」，而不是骂 Bonjour。
+    #[test]
+    fn stale_backend() {
+        let status = ServerStatus {
+            mdns_backend: Some("BONJOUR".to_string()),
+            mdns_enabled: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_mdns_issue("no result", &status, BonjourState::Running),
+            MdnsIssue::ObsoleteBackend
+        );
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::parse_version;
+
+    /// 34 起的两行写法：协议版本 + 构建号 + Installed as。
+    #[test]
+    fn parses_modern_adb() {
+        let text = "Android Debug Bridge version 1.0.41\n\
+                    Version 35.0.2-12147458\n\
+                    Installed as C:\\platform-tools\\adb.exe\n";
+        let version = parse_version(text).expect("要解析出来");
+        assert_eq!(version.protocol, "1.0.41");
+        assert_eq!(version.build.as_deref(), Some("35.0.2-12147458"));
+        assert_eq!(
+            version.installed_as.as_deref(),
+            Some("C:\\platform-tools\\adb.exe")
+        );
+        assert_eq!(version.label(), "1.0.41 · 35.0.2");
+    }
+
+    /// 老版本只有 Revision 行，构建号是提交哈希，标签只留 `-` 前面那段。
+    #[test]
+    fn parses_old_revision() {
+        let text = "Android Debug Bridge version 1.0.32\nRevision 23c92a37e5a6-android\n";
+        let version = parse_version(text).expect("要解析出来");
+        assert_eq!(version.protocol, "1.0.32");
+        assert_eq!(version.build.as_deref(), Some("23c92a37e5a6-android"));
+        assert_eq!(version.label(), "1.0.32 · 23c92a37e5a6");
+        assert!(version.installed_as.is_none());
+    }
+
+    /// 不是 adb 的可执行文件（或者根本没输出）不能瞎猜出版本。
+    #[test]
+    fn rejects_garbage() {
+        assert!(parse_version("").is_none());
+        assert!(parse_version("Microsoft Windows [Version 10.0.22631.4169]").is_none());
+        assert!(parse_version("'adb' 不是内部或外部命令，也不是可运行的程序").is_none());
+    }
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::{find_in_path_var, merge_candidates};
+
+    /// 同一个文件从两处找到时只留一行，来源合并；顺序按第一次出现。
+    #[test]
+    fn merges_same_file_from_multiple_sources() {
+        let merged = merge_candidates(vec![
+            ("C:\\sdk\\platform-tools\\adb.exe".to_string(), "随包".to_string()),
+            ("C:\\other\\adb.exe".to_string(), "PATH".to_string()),
+            ("c:\\SDK\\platform-tools\\ADB.EXE".to_string(), "PATH".to_string()),
+            ("C:\\other\\adb.exe".to_string(), "手动指定".to_string()),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].origins, vec!["随包".to_string(), "PATH".to_string()]);
+        assert_eq!(
+            merged[1].origins,
+            vec!["PATH".to_string(), "手动指定".to_string()]
+        );
+    }
+
+    /// 真实 PATH 里每个目录里的 adb.exe 都要列出来，缺目录/空目录跳过。
+    #[test]
+    fn finds_every_adb_in_path() {
+        let root = std::env::temp_dir().join(format!("adbtools-path-{}", std::process::id()));
+        let first = root.join("one");
+        let second = root.join("two");
+        let empty = root.join("empty");
+        for dir in [&first, &second, &empty] {
+            std::fs::create_dir_all(dir).expect("建临时目录");
+        }
+        std::fs::write(first.join("adb.exe"), "").expect("放假 adb");
+        std::fs::write(second.join("adb.exe"), "").expect("放假 adb");
+
+        let path = std::env::join_paths([&first, &empty, &second, &root]).expect("拼 PATH");
+        let found = find_in_path_var(&path, "adb");
+        assert_eq!(found.len(), 2, "两个目录各一个，实际 {found:?}");
+        assert!(found[0].ends_with("one\\adb.exe") || found[0].ends_with("one/adb.exe"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod live_env_tests {
+    use super::{probe_env, Adb, ServerProbe};
+
+    /// 真机验证：随包 adb 在的话，检测要能列出候选、读出真实版本，并拿到 server 状态。
+    ///
+    /// 要碰本机的 adb / server，默认忽略，验证时手动跑：
+    /// `cargo test -- --ignored live_probe_bundled_adb`
+    #[test]
+    #[ignore = "需要本机有 adb，验证时手动跑一次"]
+    fn live_probe_bundled_adb() {
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tools")
+            .join("platform-tools")
+            .join("adb.exe");
+        if !bundled.is_file() {
+            println!("没有随包 adb，跳过");
+            return;
+        }
+        let exe = bundled.display().to_string();
+        let report = probe_env(&Adb::new(exe.clone()), Some(&exe), "");
+        assert!(
+            report.active_entry().is_some(),
+            "要标出当前在用的那条：{:?}",
+            report.candidates
+        );
+        let versions: Vec<String> = report
+            .candidates
+            .iter()
+            .map(|candidate| match &candidate.version {
+                Ok(version) => format!("{} => {}", candidate.path, version.label()),
+                Err(err) => format!("{} => 失败：{err}", candidate.path),
+            })
+            .collect();
+        assert!(
+            report.candidates.iter().any(|c| c.version.is_ok()),
+            "至少一个候选要读出真实版本：{versions:?}"
+        );
+        match &report.server {
+            ServerProbe::Running(status) => {
+                assert!(status.version.is_some(), "server 版本没解析出来：{status:?}");
+                println!("候选：{versions:?}\nserver：{status:?}\n端点：{}", report.endpoint_label());
+            }
+            other => println!("候选：{versions:?}\nserver 没在跑：{other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod server_target_tests {
+    use super::server_target_from;
+
+    #[test]
+    fn defaults_to_5037() {
+        assert_eq!(server_target_from(None, None), (Some(5037), None));
+        assert_eq!(server_target_from(None, Some("5038".to_string())), (Some(5038), None));
+        // 坏值退回默认端口，不要因此不做预检。
+        assert_eq!(server_target_from(None, Some("abc".to_string())), (Some(5037), None));
+    }
+
+    /// `tcp:` 形式的 socket 能拆出端口；文件 socket 不做 TCP 预检，交给 adb 判断。
+    #[test]
+    fn socket_wins_over_port() {
+        let (port, socket) = server_target_from(Some("tcp:127.0.0.1:5039".to_string()), Some("5038".to_string()));
+        assert_eq!(port, Some(5039));
+        assert_eq!(socket.as_deref(), Some("tcp:127.0.0.1:5039"));
+
+        let (port, socket) = server_target_from(Some("C:\\temp\\adb.sock".to_string()), None);
+        assert_eq!(port, None);
+        assert_eq!(socket.as_deref(), Some("C:\\temp\\adb.sock"));
+    }
+}
+

@@ -66,15 +66,19 @@
 | 切 Wi-Fi | `Wi-Fi` 按钮：`tcpip 5555` → 等 2 秒 → 读 `ip addr show wlan0` 的 IPv4 → `adb connect ip:5555`；读不到 IP 时给出「确认同一网络」的提示 | `app::switch_to_wifi`、`adb::Adb::ip_address` |
 | 断开 | 红色断链按钮，`adb disconnect <serial>`；只对网络设备显示，历史 / mDNS 行不显示；掉线（offline）的无线设备仍保留，先断开再重连是常规操作 | `app::disconnect_device` |
 | 历史设备 | 连上过的设备落盘，列表里一行一个：`Connect` 重连、`↗` 把 IP 与端口填回顶部两个框（光标落 IP 末尾）、垃圾桶删除；标题下写明「历史记录只保存地址」 | `app::history_view`、`app::remove_history`、`app::split_host_port` |
-| mDNS 扫描 | `adb mdns services` 每 30 秒自动扫一次，右上角按钮手动重扫；扫描期间按钮置灰、标题右侧显示「扫描中…」 | `app::scan_mdns`、`adb::Adb::mdns` |
+| mDNS 扫描 | `adb mdns services` 自动扫：正常 30 秒一次，连续失败两次退到 5 分钟一次，成功即复位；右上角按钮手动重扫，不受退避限制；扫描期间按钮置灰、标题右侧显示「扫描中…」 | `app::scan_mdns`、`app::scan_interval`、`adb::Adb::mdns` |
 | mDNS 解析 | 先按 TAB 切三列；切不出来退空白切分并跳过 `(2)` 序号。带 `(2)` 后缀的行常常正是新端口，不能整行丢 | `adb::parse_mdns_line` |
 | mDNS 过滤 | 已连上的设备不再占一行（按 host 或实例名比对），条数随之变 0，空态提示改成「发现的设备都已经连接」 | `app::mdns_view`、`app::mdns_already_connected` |
-| mDNS 失败态 | 手动刷新失败保留上次结果，错误首行写在标题旁 | `app::scan_mdns`、`app::left_pane` |
+| mDNS 失败态 | 手动刷新失败保留上次结果，自动扫描失败清空列表；成功时清掉诊断与失败计数 | `app::scan_mdns`、`app::left_pane` |
+| mDNS 诊断 | 失败时后台顺带读 `adb server-status`（`mdns_backend` / `mdns_enabled`）与 `sc.exe query "Bonjour Service"`，归成 Bonjour 未装 / 已停用 / `ADB_MDNS=0` / Bonjour 后端过期 / 超时 / 其它，写成一句结论放在标题旁；只在失败路径查，成功不多花钱。归因看后端：`OPENSCREEN` / `LIBADBMDNS` 是编译进来的实现，Bonjour 停不停都不赖它；没有 `mdns_backend` 字段的老 adb 才按 Bonjour 判断 | `adb::{parse_server_status,classify_mdns_issue,bonjour_state}`、`adb::Adb::diagnose_mdns`、`app::Msg::Mdns` |
+| 排查对话框 | 只读展示结论、后端、`mdns_enabled`、Bonjour 状态，加一串可复制、可选中、但**不代跑**的恢复命令；Bonjour 类硬故障时「重启 adb server」置灰（重启也没用） | `app::dialogs`（`mdns_help`）、`app::MDNS_HELP_COMMANDS` |
+| 重启 adb server | 二次确认后 `kill-server` + `start-server`，清空失败计数并立刻重扫；会断开当前无线连接，重连即可 | `app::restart_adb_server`、`adb::Adb::restart_server`、`app::dialogs`（`mdns_restart`） |
 | 扫码配对 | 点 `Pair` 生成一次性 `studio-xxxx` 服务名 + 密码，编成 `WIFI:T:ADB;S:…;P:…;;` 二维码；手机扫码后广播 `_adb-tls-pairing._tcp`，这边按名字从 mDNS 认领 → `adb pair` → 顺 `_adb-tls-connect._tcp` → `adb connect` → 自动关框。TLS / SPAKE2 握手全交给 adb | `app::start_qr_pairing`、`qr::{Ticket,bitmap}`、`adb::Adb::pair` |
+| 扫码的坏环境 | mDNS 已是硬故障（Bonjour 停用 / 未安装 / `ADB_MDNS=0`）时，第一次失败就收工并把结论写进对话框，「改用配对码」提为主按钮；偶发超时给到第三次。轮询从 700ms 退到 2 秒，不再空转满 2 分钟 | `app::start_qr_pairing`、`app::qr_should_abort` |
 | 二维码有效期 | 2 分钟，右下角倒计时（`m:ss`），最后 20 秒变红；过期后二维码收起、提示「重新生成」；对话框不自动关，方便换一张 | `app::tick`、`app::QR_TTL`、`app::dialogs` |
 | 二维码渲染 | 按最终像素尺寸直接生成位图（每模块 `module` 像素 + 4 模块静区），不让 cpui 再缩放，边缘是硬黑白方块 | `qr::bitmap` |
 | 取消配对 | `Cancel` 立即停掉后台线程；对话框被 Esc 等关掉时，会话超过 1 秒就自动停（避开刚打开的那一帧），不会偷偷继续配；成功结果先留在框里再自动收起并弹 toast | `app::stop_qr_worker`、`app::cancel_qr`、`app::tick` |
-| 配对码 | `改用配对码` 或 Android 11 以下走 `pair` 对话框：`IP:端口` + 6 位码，`adb pair` 超时 30 秒 | `app::pair_now`、`adb::Adb::pair` |
+| 配对码 | `改用配对码` 或 Android 11 以下走 `pair` 对话框：`IP:端口` + 6 位码，`adb pair` 超时 30 秒。这条路不走 mDNS，Bonjour 停用、mDNS 卡死时照常可用；从扫码框切过来时地址框空着就自动填上面那台 | `app::pair_now`、`adb::Adb::pair`、`app::dialogs`（`pair`） |
 | 弹窗淡出 | 二维码 / 完整输出对话框关闭后内容再留几帧，否则淡出动画里会闪一个空框 | `app::QrView`、`app::output_dialog` |
 
 ## 4. 文件与 APK
@@ -151,8 +155,11 @@
 | --- | --- | --- |
 | 顶栏左侧 | 图标 + `ADB Tools` + `v<版本>`；Debug 构建多一个橙边 `Debug` 徽标；再往右是「N 台在线」 | `app::header` |
 | 更新徽标 | 有新版本 `↑ vX`、安装包已就绪同样出徽标，点了打开 About | `app::header` |
-| 环境按钮 | 平时收成一个 `环境` 按钮，路径放 tooltip；缺 adb 是硬故障，顶栏直接红字「找不到 adb」；缺 scrcpy 黄色提示「scrcpy 未找到」 | `app::env_badge` |
-| 环境对话框 | 两条完整路径可选中复制、「重新检测」、`点关闭按钮时隐藏到托盘` 开关 | `app::dialogs`（`env`） |
+| 环境按钮 | 平时收成一个 `环境` 按钮，路径放 tooltip（检测过后 tooltip 带 `adb / server` 版本）；缺 adb 是硬故障，顶栏直接红字「找不到 adb」；缺 scrcpy 黄色提示「scrcpy 未找到」 | `app::env_badge` |
+| adb 环境检测 | 打开对话框就自动在后台探一遍：当前使用的 adb 路径 + 版本（`1.0.41 · 35.0.2`）、正在运行的 server 版本/端点/`server-status` 里报的 exe 路径、`USB 后端 · mDNS 后端 · mdns_enabled`；候选来源按「当前使用 → 随包 → 手动指定 → PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT`」去重合并，来源标签写在第二行 | `adb::probe_env`、`adb::candidates`、`app::detect_adb_env` |
+| 检测不拉起 server | 先用 `TcpStream::connect_timeout` 探 `127.0.0.1:5037`（`ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` 优先），端口不通直接判「未运行」；通了才跑 `adb server-status`。候选只跑 `adb version`，不碰 server，否则不同版本的客户端会把 server 杀掉重启 | `adb::probe_server`、`adb::server_target_from` |
+| 切换 adb | 候选列表单选，点了就写 `settings.ini` 的 `tool.adb`、重建 `Adb`、toast 提示、重新检测并刷新设备；「自动」= 清空 `tool.adb` 回到原查找顺序。版本对不上时提示下一条命令会重启 server（无线连接要重连）。探测失败的候选（不是 adb / 没权限）置灰不可选 | `app::use_adb`、`app::dialogs`（`env`） |
+| 环境对话框 | 其余：scrcpy 路径可选中复制、`点关闭按钮时隐藏到托盘` 开关、`Close` / `重新检测`（重解析工具 + 重探测，不关框） | `app::dialogs`（`env`） |
 | 右键菜单入口 | 图标随状态：已注册 = 勾，未注册 = 加号；点开管理对话框 | `app::shell_menu_button` |
 | About | 版本 + 构建类型、单实例端口与当前 exe 路径（排查「文件进了哪个进程」）、更新区、功能列表 | `app::dialogs`（`about`） |
 | 主题切换 | 右栏 `Scrcpy Options` 标题行的 `System / Light / Dark` 分段控件，改了立刻落盘，原生标题栏跟着变 | `app::right_pane`、`app::apply_theme`、`main::titlebar::sync` |
@@ -218,6 +225,9 @@
 | --- | --- | --- |
 | 查找顺序 | 配置里的显式路径 → 程序所在目录 → 编译时工程目录 → 当前工作目录 → `PATH` | `app::resolve_tool` |
 | 两种布局 | 每个根目录先试 `<root>\tools\<subdir>\<exe>`（绿色版、修过 `SetOutPath` 的 setup.exe），试不到再试 `<root>\<subdir>\<exe>`（1.0.3 及以前的安装包把 `tools\` 铺平在 `bin\` 下） | `app::resolve_tool` |
+| PATH 扫描 | 只有一份实现 `adb::find_in_path`：环境检测要列全部同名文件，`app::which` 取第一个 | `adb::find_in_path`、`app::which` |
+| 版本解析 | `Android Debug Bridge version 1.0.41` + `Version 35.0.2-12147458`（34+）或 `Revision …`（老版），`Installed as` 一并留着；界面标签 `1.0.41 · 35.0.2` | `adb::parse_version`、`adb::AdbVersion` |
+| server-status 解析 | 值带引号、路径里的反斜杠被转义（`D:\\Program Files\\…`），解析时一起还原；35 起 `version` 是构建号（`35.0.2`），更老的是协议号（`1.0.41`），比较版本时两种都算 | `adb::parse_server_status`、`adb::unescape_status_value` |
 | 无黑框 | adb / reg / curl 全部 `CREATE_NO_WINDOW`；scrcpy 用 `CREATE_NO_WINDOW`（见第 5 节） | `adb::Adb::run`、`shell_menu::run_reg`、`update::hide_console`、`scrcpy::spawn` |
 | 大输出 | 带超时的运行必须边跑边读 stdout/stderr：Windows 匿名管道只有 64 KB，子进程写满会阻塞、永不退出（`dumpsys activity top` 就有 80 KB） | `adb::Adb::run_timeout`、`app::spawn_reader` |
 | 失败判定 | 只认退出码，外加「正文以 `error:` 开头」的明确行；不再扫 `cannot` / `Exception` 这类关键字，否则 `dumpsys` / `logcat` 的正常输出会被判成失败 | `adb::Out::failed` |
@@ -235,12 +245,12 @@
 
 ## 16. 自测覆盖
 
-`cargo test` 共 35 条，按模块：
+`cargo test` 共 63 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
-| `adb.rs` | 11 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、mDNS 行 TAB / 空白 / `(2)` 后缀解析、已连 mDNS transport 保留、同一手机双 transport 保留 |
-| `app.rs` | 8 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏 |
+| `adb.rs` | 37 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、PATH 多 adb、server 端点环境变量；另有 1 条 `#[ignore]` 的真机探测 |
+| `app.rs` | 10 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定 |
 | `autocomplete.rs` | 4 | 数据集完整读取、待补类型判定、建议与填入、空输入无建议 |
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |
 | `update.rs` | 6 | Release 字段解析、版本比较、JSON 嵌套与转义、说明清洗成纯文本、体积格式化，另 1 条联网用例带 `#[ignore]` |
