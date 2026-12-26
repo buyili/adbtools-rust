@@ -607,8 +607,8 @@ impl AdbTools {
         }
         self.scanning = true;
         // 下一次自动扫描按当前失败次数算：连败两次之后退到 5 分钟，
-        // 免得在「后端已经挂了」的环境里每 30 秒白卡 6 秒。手动刷新不受影响。
-        self.mdns_next_scan = Instant::now() + scan_interval(self.mdns_fail_streak);
+        // 免得在「后端已经挂了」的环境里按正常间隔反复白卡 6 秒。手动刷新不受影响。
+        self.mdns_next_scan = Instant::now() + scan_interval(self.mdns_fail_streak, self.cfg.mdns_interval_secs);
         let adb = self.adb.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
@@ -851,8 +851,8 @@ impl AdbTools {
                             self.mdns_issue = None;
                             self.mdns_diag = None;
                             self.mdns_fail_streak = 0;
-                            // 恢复正常后自动扫描也要从「5 分钟」回到 30 秒，别一直慢着。
-                            self.mdns_next_scan = Instant::now() + scan_interval(0);
+                            // 恢复正常后自动扫描也要从「5 分钟」回到配置的正常间隔，别一直慢着。
+                            self.mdns_next_scan = Instant::now() + scan_interval(0, self.cfg.mdns_interval_secs);
                             self.mdns_scanned = true;
                             self.mdns = list;
                             if manual {
@@ -2002,6 +2002,16 @@ impl AdbTools {
                 });
                 header_divider(ui);
                 if ui
+                    .button("设置")
+                    .icon(IconName::Settings)
+                    .ghost()
+                    .small()
+                    .tooltip("应用设置（mDNS 扫描间隔等）")
+                    .clicked()
+                {
+                    ui.open_dialog("settings");
+                }
+                if ui
                     .button("About")
                     .icon(IconName::Info)
                     .ghost()
@@ -2280,6 +2290,10 @@ impl AdbTools {
                                             .text_color(theme.muted_foreground)
                                             .truncate();
                                     }
+                                    // 当前自动扫描间隔：独立小标签，不跟状态文字一起被截断。
+                                    ui.text(format!("每 {}", mdns_interval_label(self.cfg.mdns_interval_secs)))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground);
                                     if self.mdns_issue.is_some()
                                         && ui
                                             .button("排查")
@@ -4075,6 +4089,36 @@ impl AdbTools {
             self.use_adb(&key);
         }
 
+        // ———— 设置：mDNS 扫描间隔 ————
+        ui.dialog("settings").title("设置").children(|ui| {
+            let theme = ui.theme();
+            ui.text("mDNS 自动发现").font_medium();
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text("扫描间隔")
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .w(60);
+                if ui
+                    .select(&mut self.cfg.mdns_interval_secs, MDNS_INTERVAL_OPTIONS)
+                    .w(120)
+                    .changed()
+                {
+                    store::save(&self.cfg);
+                    // 新间隔立即生效：把下一次自动扫描按当前失败状态重排，不等旧间隔跑完。
+                    self.mdns_next_scan = Instant::now()
+                        + scan_interval(self.mdns_fail_streak, self.cfg.mdns_interval_secs);
+                }
+            });
+            ui.text("连续失败两次后会临时退避到 5 分钟；手动刷新不受间隔限制")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui.button("Close").primary().clicked() {
+                    ui.close_dialog("settings");
+                }
+            });
+        });
+
         // 更新区：状态先克隆出来，闭包里就不借 self 了（同 qr_view / output_dialog）。
         let update_state = self.update.clone();
         let last_check = self.cfg.update_check_ms;
@@ -4491,15 +4535,34 @@ fn mdns_instance_of(serial: &str) -> Option<&str> {
     serial.split_once("._adb-tls-").map(|(instance, _)| instance)
 }
 
-/// 自动 mDNS 扫描的间隔：正常 30 秒一次；连续失败两次说明后端坏了，
-/// 退到 5 分钟，别在坏环境里每 30 秒白卡 6 秒。
-fn scan_interval(fail_streak: u32) -> Duration {
+/// 自动 mDNS 扫描的间隔：按配置的正常间隔跑；连续失败两次说明后端坏了，
+/// 退到 5 分钟，别在坏环境里每十几秒白卡 6 秒。
+fn scan_interval(fail_streak: u32, normal_secs: u32) -> Duration {
     if fail_streak >= 2 {
         Duration::from_secs(300)
     } else {
-        Duration::from_secs(30)
+        Duration::from_secs(normal_secs as u64)
     }
 }
+
+/// 间隔的口语化展示：整分钟显示「N 分钟」，其余显示「N 秒」。
+fn mdns_interval_label(secs: u32) -> String {
+    if secs % 60 == 0 {
+        format!("{} 分钟", secs / 60)
+    } else {
+        format!("{} 秒", secs)
+    }
+}
+
+/// 设置对话框里可选的 mDNS 扫描间隔（秒 → 展示文案）。
+const MDNS_INTERVAL_OPTIONS: &[(u32, &str)] = &[
+    (10, "10 秒"),
+    (15, "15 秒"),
+    (30, "30 秒"),
+    (60, "1 分钟"),
+    (120, "2 分钟"),
+    (300, "5 分钟"),
+];
 
 /// 二维码配对要不要提前放弃。
 ///
@@ -4810,10 +4873,14 @@ mod tests {
     /// 连败两次才退到 5 分钟：单次失败多半是偶发（手机刚好在断开重连）。
     #[test]
     fn scan_backs_off_after_two_failures() {
-        assert_eq!(scan_interval(0), Duration::from_secs(30));
-        assert_eq!(scan_interval(1), Duration::from_secs(30));
-        assert_eq!(scan_interval(2), Duration::from_secs(300));
-        assert_eq!(scan_interval(5), Duration::from_secs(300));
+        assert_eq!(scan_interval(0, 30), Duration::from_secs(30));
+        assert_eq!(scan_interval(1, 30), Duration::from_secs(30));
+        assert_eq!(scan_interval(2, 30), Duration::from_secs(300));
+        assert_eq!(scan_interval(5, 30), Duration::from_secs(300));
+        // 配置的正常间隔要生效；退避阈值不受配置值影响。
+        assert_eq!(scan_interval(0, 60), Duration::from_secs(60));
+        assert_eq!(scan_interval(1, 15), Duration::from_secs(15));
+        assert_eq!(scan_interval(2, 15), Duration::from_secs(300));
     }
 
     /// Bonjour 类硬故障第一次失败就该放弃扫码，别让用户等满 2 分钟；

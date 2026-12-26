@@ -262,7 +262,14 @@ pub struct Config {
     pub check_updates: bool,
     /// 上次查询更新的时间（毫秒），用来把自动检查节流到每天一次。
     pub update_check_ms: i64,
+    /// mDNS 自动扫描的正常间隔（秒）；连续失败两次后会临时退避到 5 分钟。
+    pub mdns_interval_secs: u32,
 }
+
+/// mDNS 正常扫描间隔的合法范围：下限避免频繁卡 6 秒超时，上限不超过 5 分钟。
+pub const MDNS_INTERVAL_MIN: u32 = 10;
+pub const MDNS_INTERVAL_MAX: u32 = 300;
+pub const MDNS_INTERVAL_DEFAULT: u32 = 30;
 
 impl Default for Config {
     fn default() -> Self {
@@ -276,6 +283,7 @@ impl Default for Config {
             close_to_tray: true,
             check_updates: true,
             update_check_ms: 0,
+            mdns_interval_secs: MDNS_INTERVAL_DEFAULT,
         }
     }
 }

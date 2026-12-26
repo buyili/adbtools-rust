@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::model::{now_ms, Config, Device, DevState, Origin, ScrcpyOptions, ThemeMode};
+use crate::model::{now_ms, Config, Device, DevState, MDNS_INTERVAL_MAX, MDNS_INTERVAL_MIN, MDNS_INTERVAL_DEFAULT, Origin, ScrcpyOptions, ThemeMode};
 
 const FILE_NAME: &str = "settings.ini";
 
@@ -64,6 +64,7 @@ fn serialize(config: &Config) -> String {
     if config.update_check_ms > 0 {
         out.push_str(&format!("update.lastCheck={}\n", config.update_check_ms));
     }
+    out.push_str(&format!("mdns.intervalSecs={}\n", config.mdns_interval_secs));
     if !config.adb_path.trim().is_empty() {
         out.push_str(&format!("tool.adb={}\n", escape(&config.adb_path)));
     }
@@ -115,6 +116,13 @@ fn parse(text: &str) -> Config {
             "window.closeToTray" => config.close_to_tray = value.trim() == "1",
             "update.autoCheck" => config.check_updates = value.trim() == "1",
             "update.lastCheck" => config.update_check_ms = value.trim().parse().unwrap_or(0),
+            "mdns.intervalSecs" => {
+                config.mdns_interval_secs = value
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap_or(MDNS_INTERVAL_DEFAULT)
+                    .clamp(MDNS_INTERVAL_MIN, MDNS_INTERVAL_MAX);
+            }
             "tool.adb" => config.adb_path = unescape(value),
             "tool.scrcpy" => config.scrcpy_path = unescape(value),
             "alias" => {
@@ -154,6 +162,9 @@ fn parse(text: &str) -> Config {
         bitrate: config.scrcpy.bitrate.clamp(1, 512),
         ..config.scrcpy
     };
+    config.mdns_interval_secs = config
+        .mdns_interval_secs
+        .clamp(MDNS_INTERVAL_MIN, MDNS_INTERVAL_MAX);
     config
 }
 
