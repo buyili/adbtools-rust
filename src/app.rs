@@ -2008,7 +2008,7 @@ impl AdbTools {
                     .icon(IconName::Settings)
                     .ghost()
                     .small()
-                    .tooltip("应用设置（mDNS 扫描间隔等）")
+                    .tooltip("应用设置（mDNS 扫描间隔、关闭行为）")
                     .clicked()
                 {
                     ui.open_dialog("settings");
@@ -3817,7 +3817,7 @@ impl AdbTools {
             );
         }
 
-        // 顶栏「环境」按钮点开的：adb 环境检测（版本 / 来源 / 切换）、scrcpy 路径、托盘开关。
+        // 顶栏「环境」按钮点开的：adb 环境检测（版本 / 来源 / 切换）、scrcpy 路径。
         let adb_exe = self.adb.exe.clone();
         let scrcpy_exe = self.scrcpy_exe.clone();
         let report = self.env_report.clone();
@@ -4062,18 +4062,6 @@ impl AdbTools {
                         .text_color(theme.warning);
                 }
             }
-            // 关闭按钮的行为：藏到托盘还是直接退出。
-            let mut close_to_tray = self.cfg.close_to_tray;
-            if ui
-                .checkbox(&mut close_to_tray, "点关闭按钮时隐藏到托盘")
-                .changed()
-            {
-                self.cfg.close_to_tray = close_to_tray;
-                store::save(&self.cfg);
-            }
-            ui.text("托盘图标上左键唤回窗口，右键可以真正退出")
-                .text_sm()
-                .text_color(theme.muted_foreground);
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
                 if ui.button("Close").outline().clicked() {
                     ui.close_dialog("env");
@@ -4097,7 +4085,7 @@ impl AdbTools {
             self.use_adb(&key);
         }
 
-        // ———— 设置：mDNS 扫描间隔 ————
+        // ———— 设置：mDNS 扫描间隔、关闭按钮行为 ————
         ui.dialog("settings").title("设置").children(|ui| {
             let theme = ui.theme();
             ui.text("mDNS 自动发现").font_medium();
@@ -4120,6 +4108,23 @@ impl AdbTools {
             ui.text("连续失败两次后会临时退避到 5 分钟；手动刷新不受间隔限制")
                 .text_sm()
                 .text_color(theme.muted_foreground);
+
+            ui.separator();
+
+            // 关闭按钮的行为：藏到托盘还是直接退出。
+            ui.text("关闭窗口").font_medium();
+            let mut close_to_tray = self.cfg.close_to_tray;
+            if ui
+                .checkbox(&mut close_to_tray, "点关闭按钮时隐藏到托盘")
+                .changed()
+            {
+                self.cfg.close_to_tray = close_to_tray;
+                store::save(&self.cfg);
+            }
+            ui.text("托盘图标上左键唤回窗口，右键可以真正退出")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+
             ui.row().w_fill().justify_end().children(|ui| {
                 if ui.button("Close").primary().clicked() {
                     ui.close_dialog("settings");

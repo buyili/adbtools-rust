@@ -163,8 +163,8 @@
 | adb 环境检测 | 打开对话框就自动在后台探一遍：当前使用的 adb 路径 + 版本（`1.0.41 · 35.0.2`）、正在运行的 server 版本/端点/`server-status` 里报的 exe 路径、`USB 后端 · mDNS 后端 · mdns_enabled`；候选来源按「当前使用 → 随包 → 手动指定 → PATH → `ANDROID_HOME` → `ANDROID_SDK_ROOT`」去重合并，来源标签写在第二行 | `adb::probe_env`、`adb::candidates`、`app::detect_adb_env` |
 | 检测不拉起 server | 先用 `TcpStream::connect_timeout` 探 `127.0.0.1:5037`（`ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` 优先），端口不通直接判「未运行」；通了才跑 `adb server-status`。候选只跑 `adb version`，不碰 server，否则不同版本的客户端会把 server 杀掉重启 | `adb::probe_server`、`adb::server_target_from` |
 | 切换 adb | 候选列表单选，点了就写 `settings.ini` 的 `tool.adb`、重建 `Adb`、toast 提示、重新检测并刷新设备；「自动」= 清空 `tool.adb` 回到原查找顺序。版本对不上时提示下一条命令会重启 server（无线连接要重连）。探测失败的候选（不是 adb / 没权限）置灰不可选 | `app::use_adb`、`app::dialogs`（`env`） |
-| 环境对话框 | 其余：scrcpy 路径可选中复制、`点关闭按钮时隐藏到托盘` 开关、`Close` / `重新检测`（重解析工具 + 重探测，不关框） | `app::dialogs`（`env`） |
-| 设置对话框 | 顶栏齿轮「设置」入口，独立对话框：mDNS 扫描间隔下拉（10 秒 ~ 5 分钟），选择后写 `settings.ini` 并立即把下一次自动扫描按当前失败状态重排；提示「连败两次临时退避 5 分钟、手动刷新不受限」 | `app::dialogs`（`settings`）、`app::MDNS_INTERVAL_OPTIONS` |
+| 环境对话框 | 其余：scrcpy 路径可选中复制、`Close` / `重新检测`（重解析工具 + 重探测，不关框） | `app::dialogs`（`env`） |
+| 设置对话框 | 顶栏齿轮「设置」入口，独立对话框，两节：① mDNS 扫描间隔下拉（10 秒 ~ 5 分钟），选择后写 `settings.ini` 并立即把下一次自动扫描按当前失败状态重排；提示「连败两次临时退避 5 分钟、手动刷新不受限」。② `关闭窗口` 一节：`点关闭按钮时隐藏到托盘` 开关（写 `window.closeToTray`，改了立刻生效），下面一行说明托盘左键唤回 / 右键退出 | `app::dialogs`（`settings`）、`app::MDNS_INTERVAL_OPTIONS` |
 | 右键菜单入口 | 图标随状态：已注册 = 勾，未注册 = 加号（中性色，没装不算故障）；点开管理对话框 | `app::shell_menu_chip` |
 | About | 版本 + 构建类型、单实例端口与当前 exe 路径（排查「文件进了哪个进程」）、更新区、功能列表 | `app::dialogs`（`about`） |
 | 主题切换 | 右栏 `Scrcpy Options` 标题行的 `System / Light / Dark` 分段控件，改了立刻落盘，原生标题栏跟着变 | `app::right_pane`、`app::apply_theme`、`main::titlebar::sync` |
