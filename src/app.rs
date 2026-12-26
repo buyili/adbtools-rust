@@ -295,6 +295,9 @@ pub struct AdbTools {
     /// Output 区要跳到哪一头，渲染完滚动区当帧执行掉。标题行在滚动区上面，
     /// 点按钮时滚动区还没建，只能先记下来。
     output_jump: Option<OutputJump>,
+    /// 有新命令刚入列，Output 区这一帧要跟到底（哪怕正往上翻旧输出）。
+    /// 和 `output_jump` 分开：那个是标题行按钮点的，两者优先级不一样。
+    output_follow: bool,
 
     /// 别的实例（右键菜单又开一个文件）转过来的路径。
     incoming: Receiver<PathBuf>,
@@ -392,6 +395,7 @@ impl AdbTools {
             output_dialog: None,
             pending_rerun: None,
             output_jump: None,
+            output_follow: false,
             incoming,
             tray,
             tray_tx,
@@ -769,6 +773,8 @@ impl AdbTools {
         if self.tasks.len() > 200 {
             self.tasks.remove(0);
         }
+        // 新命令入列就跟到底：翻在上面看旧结果也把这条拉进视野。
+        self.output_follow = true;
         id
     }
 
@@ -3302,11 +3308,15 @@ impl AdbTools {
                 output_scroll = Some(area);
             });
 
-            // 标题行点的那两下，等滚动区建好当帧就跳过去。
-            if let (Some(edge), Some(area)) = (self.output_jump.take(), output_scroll) {
-                match edge {
-                    OutputJump::Top => ui.set_scroll_offset(&area, 0),
-                    OutputJump::Bottom => ui.scroll_to_end(&area),
+            // 等滚动区建好当帧再跳：标题行那两个按钮点的是一头，新命令入列则是跟到底。
+            // 按钮是用户当帧显式点的，优先；`output_follow` 不管走哪支都清掉，免得下一帧再拽一次。
+            if let Some(area) = output_scroll {
+                let follow = std::mem::take(&mut self.output_follow);
+                match self.output_jump.take() {
+                    Some(OutputJump::Top) => ui.set_scroll_offset(&area, 0),
+                    Some(OutputJump::Bottom) => ui.scroll_to_end(&area),
+                    None if follow => ui.scroll_to_end(&area),
+                    None => {}
                 }
             }
         });

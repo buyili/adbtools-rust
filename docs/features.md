@@ -124,7 +124,7 @@
 | 超时 | `install` / `push` 300 秒，其余 120 秒 | `app::execute_command` |
 | Clear 两处 | 输入框上方 `Clear` 只清输入；输出标题右侧 `Clear` 清输出列表 | `app::right_pane` |
 | 输出区 | 正序（最早在上、最新在下）、状态符号 `›` / `✓` / `✗`、任务之间 28px、长命令与输出按面板宽度折行不横向截断、输出底部留 20px | `app::task_view`、`app::right_pane` |
-| 跟随滚动 | 贴在底部时新输出自动跟随；翻上去看旧结果就不打扰，滚回底部再接着跟 | `app::right_pane`（`stick_to_end`） |
+| 跟随滚动 | 新命令一入列就跟到底（`push_task_with` 置标记，渲染完滚动区当帧滚到最新，翻在上面看旧结果也拉下来）；单条输出变长仍按 `stick_to_end`：停在底部才跟随，翻上去不打扰 | `app::push_task_with`、`app::output_follow`、`app::right_pane` |
 | 跳顶 / 跳底 | 标题行两个图标按钮，分别滚到最早 / 最新一条 | `app::right_pane`、`app::OutputJump` |
 | 单条四个操作 | 复制命令、查看完整输出（可选中全文的弹窗）、填入输入框（光标落末尾）、重跑 | `app::task_view` |
 | 重跑语义 | 存的是解析好的动作 + 设备 + 原文 + 原超时，不再二次解析字符串（否则 `scrcpy -s x` 会多叠一层 `-s`、`push` 会掉进普通 adb 分支） | `model::Rerun`、`app::run_action` |
