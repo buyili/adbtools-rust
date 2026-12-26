@@ -1,6 +1,6 @@
 # 功能清单
 
-按模块清点 v1.0.9 已有的能力，每条写清「规则 / 实现要点 / 代码位置」。使用方式看 [README](../README.md)，产物与发版看 [packaging.md](packaging.md)。
+按模块清点 v1.0.10 已有的能力，每条写清「规则 / 实现要点 / 代码位置」。使用方式看 [README](../README.md)，产物与发版看 [packaging.md](packaging.md)。
 
 位置只写到函数名、不写行号：代码会动，函数名相对稳定。
 
