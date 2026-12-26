@@ -112,7 +112,9 @@
 | 进程启动 | 用 `CREATE_NO_WINDOW`（`0x0800_0000`），输出 piped 回填输出区。**不能换 `DETACHED_PROCESS`**：scrcpy 自己起 adb 时继承父进程控制台，父进程没控制台就会给每个 adb 新分配一个，一次投屏冒出几个黑框 | `scrcpy::spawn` |
 | 默认参数 | 行内 `Scrcpy` 按钮与命令框的 `scrcpy` 都走同一套选项 | `app::launch_scrcpy` |
 | 投屏用的 adb | 启动前把本应用当前解析到的 adb 设进子进程的 `ADB` 环境变量，scrcpy 只认这个变量（Windows 上不看 exe 同目录），投屏和命令行才是同一个客户端；解析结果只是裸名字 `adb` 时不设，免得覆盖用户自己的 `ADB` | `scrcpy::spawn`、`scrcpy::adb_env`、`app::launch_scrcpy` |
-| 带空格的 serial | scrcpy 3.x 解析 `adb devices -l` 时把「第一个空白之前」当 serial，遇到 mDNS 重名后缀（`adb-…… (2)._adb-tls-connect._tcp`）会切成 `adb-……` + 状态 `(2)…`，`-s` 永远匹配不上（`Could not find ADB device`）。这种设备先用同一条 mDNS 服务的 `ip:port` 替换 `-s`（先 `adb connect` 再投屏），找不到地址就提示先 Connect 或把 scrcpy 升到 v4.0+ | `app::scrcpy_target`、`app::mdns_address_of`、`app::launch_scrcpy` |
+| 带空格的 serial | serial 原样交给 `-s`，包括 mDNS 重名时带空格的 `adb-…… (2)._adb-tls-connect._tcp`：scrcpy 4.0 起（随包是 v5.0.1）自己就能解析带空格的 serial，不用先换 `ip:port` | `app::launch_scrcpy` |
+| 硬件解码 | 随包 v5.0.1 默认 `--hwdec=auto`，个别显卡驱动上画面异常时在命令框追加 `scrcpy --hwdec=disabled` 退回软解（不改代码） | `scrcpy::extra_args` |
+| 随包文件 | `scrcpy.exe`、`scrcpy-server`、`SDL3.dll`、`avcodec-63` / `avformat-63` / `avutil-61` / `swresample-7`、`libusb-1.0.dll`、`scrcpy.png`、`disconnected.png`、`LICENSE.txt`；不随包 `adb.exe`（adb 由 `tools/platform-tools` 提供，走 `ADB` 环境变量） | `tools/scrcpy/` |
 
 ## 6. 命令控制台
 
@@ -257,12 +259,12 @@
 
 ## 16. 自测覆盖
 
-`cargo test` 共 92 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
+`cargo test` 共 88 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
 | `adb.rs` | 56 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、mDNS 条目 TCP 探活（本地监听端口算通、端口 1 与不可解析地址算不通）、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、运行中 server 的 exe 进候选（排位、与随包合并不重复、没有 server 时不多出空行）、`netstat -ano` 取监听 PID（只认 LISTENING / 不串端口）、PATH 多 adb、server 端点环境变量、切 Wi-Fi 的解析（`ip addr` 里取 IPv4 并跳过 `inet6` 与回环、`getprop service.adb.tcp.port` 读端口含空值/报错/超范围、`adb connect` 输出判定把 `already connected` 算成功而 `failed/cannot/unable` 算失败）；另有 1 条 `#[ignore]` 的真机探测（顺带断言 server 的 exe 在候选里且带「运行中的 server」标签） |
-| `app.rs` | 17 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定、投屏 `-s` 选取（无空格原样、带 ` (2)` 换成 mDNS 里的 `ip:port`、实例名归一后也能对上、地址缺失或实例名为空时判为不可用） |
+| `app.rs` | 13 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定 |
 | `autocomplete.rs` | 4 | 数据集完整读取、待补类型判定、建议与填入、空输入无建议 |
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |
 | `update.rs` | 6 | Release 字段解析、版本比较、JSON 嵌套与转义、说明清洗成纯文本、体积格式化，另 1 条联网用例带 `#[ignore]` |

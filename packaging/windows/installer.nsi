@@ -307,6 +307,12 @@ Section "$(SEC_MAIN)" SEC_MAIN
   ${AndIf} ${FileExists} "$INSTDIR\bin\tools\platform-tools\adb.exe"
     DetailPrint "保留现有的 tools\（adb / scrcpy 未替换）"
   ${Else}
+    ; scrcpy 的 dll 名字跟着版本变（5.0 从 SDL2 换到 SDL3、FFmpeg 9），只覆盖不清理会把旧版
+    ; dll 留在 bin\tools\scrcpy\ 里当死文件（几十 MB）。先整目录删掉再整份铺。
+    ; scrcpy 正在跑时部分文件删不掉，此时 File 覆盖同样会失败——跟以前的行为一致。
+    ClearErrors
+    RMDir /r "$INSTDIR\bin\tools\scrcpy"
+    ClearErrors
     SetOutPath "$INSTDIR\bin\tools"
     File /r "${TOOLSDIR}\*.*"
   ${EndIf}

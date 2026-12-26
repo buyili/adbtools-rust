@@ -12,7 +12,7 @@
 - **扫码配对**：点 `Pair` 直接出二维码，手机「开发者选项 → 无线调试 → 使用二维码配对设备」扫一下即可 —— 手机扫到后会以二维码里的服务名广播 `_adb-tls-pairing._tcp`，这边从 mDNS 认出来自动 `adb pair`，再顺着 `_adb-tls-connect._tcp` 自动 `adb connect`，配对成功自动关框。二维码 2 分钟有效，右下角有倒计时（最后 20 秒变红），过期后二维码收起来、提示换一张；Android 11 以下没有扫码入口，用「改用配对码」手输 IP:端口和 6 位码
 - **历史设备**：连过的设备落盘保存，列表里直接一键重连；行内 `↗` 把这台的 `IP` 和端口填回顶部两个输入框（光标落在 IP 末尾），改完再 `Connect`。mDNS 发现的行同样有这个入口，USB 设备没有端口，所以不显示
 - **断开连接**：无线设备行内就有红色的断链按钮，点一下走 `adb disconnect <serial>`，掉线（offline）的无线设备也能先断开重连；USB 设备不显示（对它断开没有意义）
-- **scrcpy 投屏**：码率 1–128 Mbps、关屏、显示触控、保持唤醒四个选项，参数拼好后以 `CREATE_NO_WINDOW` 起独立进程（不会顺带蹦出一串终端黑框），输出实时回填。投屏的 `-s` 用的是选中那台的 serial；如果这台是 mDNS 重名连接（serial 形如 `adb-…… (2)._adb-tls-connect._tcp`，中间带空格，scrcpy 3.x 的 `adb devices` 解析会把它切断、认不出设备），会先 `adb connect` 同一条服务的 `ip:port` 再用地址投屏，找不到地址就提示先 Connect 或升级 scrcpy
+- **scrcpy 投屏**：随包 scrcpy v5.0.1（SDL3 + FFmpeg 9，视频默认走显卡硬解），码率 1–128 Mbps、关屏、显示触控、保持唤醒四个选项，参数拼好后以 `CREATE_NO_WINDOW` 起独立进程（不会顺带蹦出一串终端黑框），输出实时回填。投屏的 `-s` 直接用选中那台的 serial —— 包括 mDNS 重名时带空格的 `adb-…… (2)._adb-tls-connect._tcp`（scrcpy 4.0 起自己就能认）。个别显卡驱动上硬解画面异常时，在命令框写 `scrcpy --hwdec=disabled` 退回软解
 - **APK 安装 / 文件推送**：拖拽文件到窗口或点选文件，安装走 `adb install -r`，推送走 `adb push --sync` 到 `/sdcard/ADBTools/`
 - **命令控制台**：随便写 `adb …` / `scrcpy …` / `shell …` / `install <path>` / `push <path>` / `shizuku` / `brevent` / `tcpip` / `usb`，其余按 `adb -s <serial> shell …` 执行；输入框下方先给一行预览，告诉你这条最终会怎么跑。`Examples` 里有 18 条常用命令，点命令本身直接执行，点行尾的「填入」把它放进输入框（光标停在末尾，改完再按 Execute 或回车）；`version` / `devices` / `mdns` 这类不挑设备的示例没选设备也能跑，`shell …` 那类未选设备时置灰（`Execute` 按钮同样要选设备才亮）。`shell` 后面的整段原样交给手机端 shell，管道和引号都能用
 - **已执行命令的四个操作**：输出区每条命令右侧有复制、查看完整输出（弹窗看可选中全文）、填入输入框（改完再跑）、重跑。重跑沿用原来的设备和超时，`install` / `push` / `uninstall` / `pm clear` / 单独的 `rm` 会先弹确认框，设备掉线则直接拒绝；命令太长时命令和输出都按面板宽度折行，不横向截断。输出区按时间正序（最早一条在上），新命令一入列就自动滚到它 —— 正在往上翻旧结果也会拉回最新，单条输出变长则只在停在底部时跟随、翻上去不打扰；单条输出底部留 20px、任务之间合计 28px。标题行还能一键滚到顶部 / 底部。命令框的 `Clear` 只清输入，输出标题右侧的 `Clear` 清输出列表
@@ -77,7 +77,7 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 ├── adbtools-rust.exe
 └── tools\
     ├── platform-tools\   # adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll
-    └── scrcpy\           # scrcpy.exe + scrcpy-server + SDL2 等 dll
+    └── scrcpy\           # scrcpy.exe + scrcpy-server + SDL3 / av* 等 dll（v5.0.1）
 ```
 
 推 `v*` tag 会触发 `.github/workflows/release.yml`，自动出 zip 并上传 GitHub Release；仓库配好 `SSLDOTCOM_*` 四个 secret 后顺带做代码签名。细节见 [docs/packaging.md](docs/packaging.md)。

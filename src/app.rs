@@ -1417,25 +1417,9 @@ impl AdbTools {
             );
             return;
         };
-        // scrcpy 不会直接拿 `-s` 去跑 adb：它先 `adb devices -l`，自己把这行解析成 serial 再精确
-        // 比对。3.x 的解析是「第一个空白之前就是 serial」，而手机侧 mDNS 重名时 serial 是
-        // `adb-…… (2)._adb-tls-connect._tcp`，空格把名字切成两半（尾部被当成 state），整串永远
-        // 匹配不上 —— 报 `Could not find ADB device …`，截断串则报 `state=(2)…`。
-        // 这种设备先换成同一条 mDNS 服务的 ip:port（没有空格）再投屏。
-        let connect_to = match scrcpy_target(serial, &self.mdns) {
-            ScrcpyTarget::Direct => None,
-            ScrcpyTarget::Connect(address) => Some(address),
-            ScrcpyTarget::Unusable => {
-                self.notice(
-                    "这台设备的 serial 带 ` (2)`（mDNS 重名后缀），随包 scrcpy 解析不了带空格的 \
-                     serial：先在 mDNS 区块 Connect 它的 ip:port，或把 tools/scrcpy 升到 v4.0+",
-                    true,
-                );
-                return;
-            }
-        };
-        let target = connect_to.clone().unwrap_or_else(|| serial.to_string());
-        let mut args = scrcpy::args(&target, &self.cfg.scrcpy);
+        // `-s` 直接给选中设备的 serial：scrcpy 4.0 起已经能解析带空格的 serial
+        // （mDNS 重名时的 `adb-…… (2)._adb-tls-connect._tcp`），不用先换成 ip:port。
+        let mut args = scrcpy::args(serial, &self.cfg.scrcpy);
         args.extend(scrcpy::extra_args(&extra));
         let display = format!("scrcpy {}", args.join(" "));
         let id = self.push_task_with(display, rerun);
@@ -1443,21 +1427,6 @@ impl AdbTools {
         let adb = self.adb.clone();
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
-            // 换成 ip:port 的前提是这条 transport 真的在：先 connect，成功再投屏。
-            if let Some(address) = &connect_to {
-                let out = adb.connect(address);
-                if out.failed() {
-                    let _ = tx.send(Msg::Done {
-                        id,
-                        output: format!("先 adb connect {address} 失败：{}", out.text().trim()),
-                        ok: false,
-                    });
-                    if let Some(waker) = &waker {
-                        waker.wake();
-                    }
-                    return;
-                }
-            }
             let mut child = match scrcpy::spawn(&exe, &adb.exe, &args) {
                 Ok(child) => child,
                 Err(err) => {
@@ -4810,33 +4779,6 @@ fn mdns_instance_of(serial: &str) -> Option<&str> {
     serial.split_once("._adb-tls-").map(|(instance, _)| instance)
 }
 
-/// 投屏时 `-s` 到底该给什么。
-#[derive(Debug, PartialEq, Eq)]
-enum ScrcpyTarget {
-    /// 原样传给 scrcpy。
-    Direct,
-    /// serial 带空白（mDNS 重名后缀），先 `adb connect` 这个 `ip:port` 再用它投屏。
-    Connect(String),
-    /// serial 带空白，但 mDNS 结果里找不到同一条服务的地址，没法换成无空格的串。
-    Unusable,
-}
-
-/// scrcpy 的 `-s` 取哪个串。
-///
-/// scrcpy 3.x 解析 `adb devices -l` 时把「第一个空白之前」当 serial，所以只要是带空格的
-/// serial 就一定匹配不上（见 `App::launch_scrcpy` 里的长注释）。带空格的只可能来自 mDNS
-/// 重名后缀（` (2)`），这种设备用同一条服务的 `ip:port` 顶替：地址里没有空格，scrcpy 认，
-/// 而且它本来就是这台手机上真实存在的 transport。
-fn scrcpy_target(serial: &str, mdns: &[Device]) -> ScrcpyTarget {
-    if !serial.contains(char::is_whitespace) {
-        return ScrcpyTarget::Direct;
-    }
-    match mdns_address_of(serial, mdns) {
-        Some(address) => ScrcpyTarget::Connect(address.to_string()),
-        None => ScrcpyTarget::Unusable,
-    }
-}
-
 /// `adb-…… (2)._adb-tls-connect._tcp` → 同一条 mDNS 服务的 `ip:port`。
 ///
 /// 比对用实例名：传输的 serial 和 `adb mdns services` 的第一列可能各带一份重名后缀，
@@ -5283,71 +5225,6 @@ mod tests {
         assert!(qr_should_abort(3, Some(&adb::MdnsIssue::Timeout)));
         assert!(!qr_should_abort(1, None));
         assert!(qr_should_abort(3, None));
-    }
-
-    fn mdns_row(address: &str, instance: &str) -> Device {
-        Device {
-            serial: address.to_string(),
-            device: instance.to_string(),
-            wifi: true,
-            origin: Origin::Mdns,
-            state: DevState::Offline,
-            ..Default::default()
-        }
-    }
-
-    /// 带括号重名后缀的 mDNS serial 里有空格，scrcpy 3.x 按空白切 serial 必然匹配不上，
-    /// 所以要换成同一条服务的 ip:port 再投屏。
-    #[test]
-    fn scrcpy_target_swaps_duplicate_mdns_serial_for_address() {
-        let mdns = vec![mdns_row("192.168.1.117:38007", "adb-4898d106-6o5tOo (2)")];
-        assert_eq!(
-            scrcpy_target("adb-4898d106-6o5tOo (2)._adb-tls-connect._tcp", &mdns),
-            ScrcpyTarget::Connect("192.168.1.117:38007".to_string())
-        );
-    }
-
-    /// 传输那侧没后缀、发现那侧带了后缀，仍然是同一条服务：归一后按实例名比。
-    #[test]
-    fn scrcpy_target_matches_instance_ignoring_dup_suffix() {
-        let mdns = vec![mdns_row("192.168.1.117:40451", "adb-4898d106-6o5tOo")];
-        assert_eq!(
-            scrcpy_target("adb-4898d106-6o5tOo (2)._adb-tls-connect._tcp", &mdns),
-            ScrcpyTarget::Connect("192.168.1.117:40451".to_string())
-        );
-    }
-
-    /// 不带空格的 serial（USB、ip:port、正常 mDNS 名）原样用，不折腾 connect。
-    #[test]
-    fn scrcpy_target_keeps_plain_serials() {
-        let mdns = vec![mdns_row("192.168.1.117:38007", "adb-4898d106-6o5tOo (2)")];
-        for serial in [
-            "4898d106",
-            "192.168.1.117:5555",
-            "adb-4898d106-6o5tOo._adb-tls-connect._tcp",
-        ] {
-            assert_eq!(scrcpy_target(serial, &mdns), ScrcpyTarget::Direct, "{serial}");
-        }
-    }
-
-    /// 找不到对应地址就别硬投屏：报 Unusable，让界面给出「先 Connect / 升级 scrcpy」的提示。
-    #[test]
-    fn scrcpy_target_is_unusable_without_matching_address() {
-        let other = vec![mdns_row("192.168.1.117:38007", "adb-bb0c022c-Pj0nX2 (2)")];
-        assert_eq!(
-            scrcpy_target("adb-4898d106-6o5tOo (2)._adb-tls-connect._tcp", &other),
-            ScrcpyTarget::Unusable
-        );
-        assert_eq!(
-            scrcpy_target("adb-4898d106-6o5tOo (2)._adb-tls-connect._tcp", &[]),
-            ScrcpyTarget::Unusable
-        );
-        // 实例名列为空的行不能算命中。
-        let blank = vec![mdns_row("192.168.1.117:38007", "  ")];
-        assert_eq!(
-            scrcpy_target("adb-4898d106-6o5tOo (2)._adb-tls-connect._tcp", &blank),
-            ScrcpyTarget::Unusable
-        );
     }
 
     #[test]

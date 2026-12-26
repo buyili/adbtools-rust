@@ -73,7 +73,7 @@ pwsh -File scripts\pack.ps1 -SkipBuild      # 不改代码，只重打包
 │   ├── adbtools-rust.exe
 │   └── tools\
 │       ├── platform-tools\   adb.exe / AdbWinApi.dll / AdbWinUsbApi.dll
-│       └── scrcpy\           scrcpy.exe / scrcpy-server / SDL2.dll / av*.dll / ...
+│       └── scrcpy\           scrcpy.exe / scrcpy-server / SDL3.dll / av*.dll / ...
 ├── app.ico
 └── uninstall.exe
 ```
@@ -130,7 +130,7 @@ PATH 是安装包最危险的一步，NSIS 的字符串上限是 1024 字符，`
 ### 升级与卸载
 
 - 升级直接覆盖安装：`.onInit` 会从 `HKLM\Software\adbtools-rust\InstallDir` 沿用上次的安装目录（`/D=` 可以覆盖）。
-- `tools\` 默认整份换成安装包自带的版本；勾「保留现有的 adb / scrcpy」（或 `/KEEPTOOLS`）就跳过，见上面小节。
+- `tools\` 默认整份换成安装包自带的版本；勾「保留现有的 adb / scrcpy」（或 `/KEEPTOOLS`）就跳过，见上面小节。替换时先 `RMDir /r` 掉 `bin\tools\scrcpy\` 再铺新的：scrcpy 的 dll 名字跟着版本走（5.0 起是 SDL3 + FFmpeg 9），只覆盖不清理会留一堆旧 dll 死文件。
 - 程序在跑时弹窗确认，确认后 `taskkill /F /IM adbtools-rust.exe`；静默安装不问，直接杀。
 - 卸载优先删目录，`tools\` 删不掉才 `taskkill adb.exe / scrcpy.exe` 再重试——先杀会误伤用户其它 SDK 里的 adb。
 - 仍然删不掉时提示重启后清理，不留半残目录。
