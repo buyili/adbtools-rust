@@ -98,6 +98,9 @@ pwsh -File scripts\pack.ps1   # 出带版本号的包，落在 dist\
 | `tool.adb` / `tool.scrcpy` | 手动指定可执行文件路径 |
 | `window.closeToTray` | `1` / `0`，点关闭按钮时隐藏到托盘（默认 `1`） |
 | `mdns.intervalSecs` | mDNS 自动扫描间隔，秒（默认 `30`，钳到 10–300；「设置」里的下拉就是改这一项） |
+| `mdns.autoRefresh` | `1` / `0`，是否按间隔自动扫描 mDNS 设备（默认 `1`；关闭后只能点刷新按钮手动扫） |
+| `devices.intervalSecs` | 在线设备列表自动刷新间隔，秒（默认 `30`，钳到 5–300） |
+| `devices.autoRefresh` | `1` / `0`，是否按间隔自动刷新在线设备列表（默认 `1`；关闭后只能点刷新按钮手动刷） |
 | `update.autoCheck` | `1` / `0`，启动时是否自动检查更新（默认开，一天最多一次） |
 | `update.lastCheck` | 上次检查的毫秒时间戳，用来算「一天一次」的节流 |
 | `alias=<key>` | 设备别名 |

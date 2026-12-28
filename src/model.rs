@@ -268,6 +268,10 @@ pub struct Config {
     pub mdns_interval_secs: u32,
     /// 在线设备列表自动刷新的间隔（秒）。
     pub devices_interval_secs: u32,
+    /// 是否按 `mdns_interval_secs` 自动扫描局域网 mDNS 设备；关闭后只能手动刷新。
+    pub mdns_auto_refresh: bool,
+    /// 是否按 `devices_interval_secs` 自动刷新在线设备列表；关闭后只能手动刷新。
+    pub devices_auto_refresh: bool,
 }
 
 /// mDNS 正常扫描间隔的合法范围：下限避免频繁卡 6 秒超时，上限不超过 5 分钟。
@@ -294,6 +298,8 @@ impl Default for Config {
             update_check_ms: 0,
             mdns_interval_secs: MDNS_INTERVAL_DEFAULT,
             devices_interval_secs: DEVICES_INTERVAL_DEFAULT,
+            mdns_auto_refresh: true,
+            devices_auto_refresh: true,
         }
     }
 }

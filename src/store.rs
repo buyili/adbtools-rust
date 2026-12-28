@@ -76,6 +76,14 @@ fn serialize(config: &Config) -> String {
         "devices.intervalSecs={}\n",
         config.devices_interval_secs
     ));
+    out.push_str(&format!(
+        "mdns.autoRefresh={}\n",
+        config.mdns_auto_refresh as u8
+    ));
+    out.push_str(&format!(
+        "devices.autoRefresh={}\n",
+        config.devices_auto_refresh as u8
+    ));
     if !config.adb_path.trim().is_empty() {
         out.push_str(&format!("tool.adb={}\n", escape(&config.adb_path)));
     }
@@ -141,6 +149,8 @@ fn parse(text: &str) -> Config {
                     .unwrap_or(DEVICES_INTERVAL_DEFAULT)
                     .clamp(DEVICES_INTERVAL_MIN, DEVICES_INTERVAL_MAX);
             }
+            "mdns.autoRefresh" => config.mdns_auto_refresh = value.trim() != "0",
+            "devices.autoRefresh" => config.devices_auto_refresh = value.trim() != "0",
             "tool.adb" => config.adb_path = unescape(value),
             "tool.scrcpy" => config.scrcpy_path = unescape(value),
             "alias" => {

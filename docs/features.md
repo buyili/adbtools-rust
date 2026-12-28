@@ -43,7 +43,7 @@
 
 | 功能点 | 规则与实现要点 | 位置 |
 | --- | --- | --- |
-| 自动刷新 | 每 10 秒轮询一次；点 `Devices` 右侧刷新按钮是显式刷新，会额外在输出区留一条 `adb devices -l` | `app::tick`、`app::refresh` |
+| 自动刷新 | 按 `devices.intervalSecs` 轮询，可由标题行 / 设置页「自动刷新」开关（`devices.autoRefresh`）关闭；关闭后只在点 `Devices` 右侧刷新按钮时显式刷新，会额外在输出区留一条 `adb devices -l` | `app::tick`、`app::refresh` |
 | 轮询超时与重试 | `adb devices -l` 单次超时 6 秒，超时直接 kill 子进程并在失败文案里写明是哪条命令、等了多久；只对「server 没起来 / 起来了就死 / 握手读不到 OKAY」这类瞬时故障隔 300ms 重试一次，设备不在、参数错这类真失败原样返回，不循环重试（以前 adb server 卡死会永久停在刷新中） | `adb::Adb::run_timeout`、`adb::Adb::run_retry`、`adb::is_transient`、`adb::DEVICES_TIMEOUT` |
 | 设备解析 | `adb devices -l` 按行解析，状态映射 `device` / `offline` / `unauthorized` / 其它。serial 里可能带空格（手机侧 mDNS 重名时 adb 给实例名加 ` (2)`，整串是 `adb-xxx-Pj0nX2 (2)._adb-tls-connect._tcp`）：先按 TAB 切，没有 TAB 就从右往左摘掉 `k:v` 属性、剩下的最后一个已知状态词才是 state，切不出已知状态再退回「首词 serial、次词 state」 | `adb::parse_devices`、`adb::split_device_row`、`model::DevState` |
 | USB / 无线判定 | serial 里带 `:` 视为网络设备，行首图标分别是 USB / Wi-Fi | `app::device_row` |
@@ -70,7 +70,7 @@
 | 切 Wi-Fi | `Wi-Fi` 按钮，顺序固定：`tcpip 5555`（20 秒超时，失败直接把 stderr 首行报出来收工）→ 成功后取 IP 与端口 → `adb connect ip:port`（最多 8 次 × 700ms，`already connected` 也算成功）。IP 取法按设备类型分：无线设备的 serial 本身就是 `ip:port`，IP 直接取 host，不再走已被 tcpip 重启掉的那条 transport；mDNS 设备从扫描结果里查地址；只有 USB 设备才轮询 `ip addr show wlan0`（回退 `ip -f inet addr show`，最多 5 次 × 500ms）。端口读 `getprop service.adb.tcp.port`，读不到回落 5555。成功弹右上角 toast 并立刻刷新设备列表，失败提示卡在哪一步 | `app::switch_to_wifi`、`app::Msg::WifiDone`、`adb::{tcpip,tcpip_port,ip_address,connect_succeeded}` |
 | 断开 | 红色断链按钮，`adb disconnect <serial>`；只对网络设备显示，历史 / mDNS 行不显示；掉线（offline）的无线设备仍保留，先断开再重连是常规操作 | `app::disconnect_device` |
 | 历史设备 | 连上过的设备落盘，列表里一行一个：`Connect` 重连、`↗` 把 IP 与端口填回顶部两个框（光标落 IP 末尾）、垃圾桶删除；标题下写明「历史记录只保存地址」 | `app::history_view`、`app::remove_history`、`app::split_host_port` |
-| mDNS 扫描 | `adb mdns services` 自动扫：正常间隔可在「设置」对话框里改（默认 30 秒，范围 10–300 秒，落盘 `mdns.intervalSecs`），连续失败两次退到 5 分钟一次，成功即复位；右上角按钮手动重扫，不受退避限制；扫描期间按钮置灰、标题右侧显示「扫描中…」 | `app::scan_mdns`、`app::scan_interval`、`app::MDNS_INTERVAL_OPTIONS`、`adb::Adb::mdns` |
+| mDNS 扫描 | `adb mdns services` 自动扫：正常间隔可在「设置」对话框里改（默认 30 秒，范围 10–300 秒，落盘 `mdns.intervalSecs`），可由标题行 / 设置页「自动扫描」开关（`mdns.autoRefresh`）关闭；连续失败两次退到 5 分钟一次，成功即复位；右上角按钮手动重扫，不受退避与开关限制；扫描期间按钮置灰、标题右侧显示「扫描中…」 | `app::scan_mdns`、`app::scan_interval`、`app::MDNS_INTERVAL_OPTIONS`、`adb::Adb::mdns` |
 | mDNS 刷新时间 | 标题右侧固定以「上次刷新时间」打头：成功 `14:05:32 · 发现 2 台`、失败 `14:05:32 · mDNS 不可用：…`、扫描中 `扫描中… · 上次 14:05:30`；旁边另挂当前间隔标签（如 `每 30 秒` / `每 1 分钟`）；时间在结果回包时记一次（成功失败都记），取本地时钟 `HH:MM:SS`（`kernel32!GetLocalTime`，不引时间库） | `app::mdns_refreshed_at`、`app::clock_hms`、`app::mdns_interval_label`、`app::left_pane` |
 | mDNS 解析 | 先按 TAB 切三列；切不出来退空白切分并跳过 `(2)` 序号。带 `(2)` 后缀的行常常正是新端口，不能整行丢 | `adb::parse_mdns_line` |
 | mDNS 过滤 | 已连上的设备不再占一行（按 host 或实例名比对），条数随之变 0，空态提示改成「发现的设备都已经连接」 | `app::mdns_view`、`app::mdns_already_connected` |
@@ -175,7 +175,7 @@
 | 检测不拉起 server | 先用 `TcpStream::connect_timeout` 探 `127.0.0.1:5037`（`ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` 优先），端口不通直接判「未运行」；通了才跑 `adb server-status`。server 先探、候选后跑（`server-status` 的 exe 要进候选），候选只跑 `adb version`，不碰 server，否则不同版本的客户端会把 server 杀掉重启。34 及更老的 server 不回 `executable_absolute_path`，用 `netstat -ano` 找到监听该端口的 PID、再 `powershell (Get-Process -Id N).Path` 反查 exe，失败就安静放弃 | `adb::probe_server`、`adb::server_target_from`、`adb::{server_exe_from_port,parse_listener_pid,run_capture}` |
 | 切换 adb | 候选列表单选，点了就写 `settings.ini` 的 `tool.adb`、重建 `Adb`、toast 提示、重新检测并刷新设备；「自动」= 清空 `tool.adb` 回到原查找顺序。版本对不上时提示下一条命令会重启 server（无线连接要重连）。探测失败的候选（不是 adb / 没权限）置灰不可选 | `app::use_adb`、`app::dialogs`（`env`） |
 | 环境对话框 | 其余：scrcpy 路径可选中复制、`Close` / `重新检测`（重解析工具 + 重探测，不关框） | `app::dialogs`（`env`） |
-| 设置对话框 | 顶栏齿轮「设置」入口，独立对话框，两节：① mDNS 扫描间隔下拉（10 秒 ~ 5 分钟），选择后写 `settings.ini` 并立即把下一次自动扫描按当前失败状态重排；提示「连败两次临时退避 5 分钟、手动刷新不受限」。② `关闭窗口` 一节：`点关闭按钮时隐藏到托盘` 开关（写 `window.closeToTray`，改了立刻生效），下面一行说明托盘左键唤回 / 右键退出 | `app::dialogs`（`settings`）、`app::MDNS_INTERVAL_OPTIONS` |
+| 设置对话框 | 顶栏齿轮「设置」入口，独立对话框，三节：① mDNS 扫描间隔下拉（10 秒 ~ 5 分钟）+「自动扫描」开关（`mdns.autoRefresh`），选择后写 `settings.ini` 并立即把下一次自动扫描按当前失败状态重排；提示「连败两次临时退避 5 分钟、手动刷新不受限」。② 在线设备刷新间隔下拉（5 秒 ~ 5 分钟）+「自动刷新」开关（`devices.autoRefresh`）。③ `关闭窗口` 一节：`点关闭按钮时隐藏到托盘` 开关（写 `window.closeToTray`，改了立刻生效），下面一行说明托盘左键唤回 / 右键退出 | `app::dialogs`（`settings`）、`app::MDNS_INTERVAL_OPTIONS` |
 | 右键菜单入口 | 图标随状态：已注册 = 勾，未注册 = 加号（中性色，没装不算故障）；点开管理对话框 | `app::shell_menu_chip` |
 | About | 版本 + 构建类型、单实例端口与当前 exe 路径（排查「文件进了哪个进程」）、更新区、功能列表 | `app::dialogs`（`about`） |
 | 主题切换 | 右栏 `Scrcpy Options` 标题行的 `System / Light / Dark` 分段控件，改了立刻落盘，原生标题栏跟着变 | `app::right_pane`、`app::apply_theme`、`main::titlebar::sync` |

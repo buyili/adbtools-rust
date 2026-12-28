@@ -604,10 +604,10 @@ impl AdbTools {
         }
         let devices_interval = Duration::from_secs(self.cfg.devices_interval_secs as u64);
         let due = self.refresh_due || self.last_refresh.elapsed() > devices_interval;
-        if due && !self.refreshing {
+        if due && !self.refreshing && self.cfg.devices_auto_refresh {
             self.refresh(false);
         }
-        if Instant::now() >= self.mdns_next_scan {
+        if self.cfg.mdns_auto_refresh && Instant::now() >= self.mdns_next_scan {
             self.scan_mdns(false);
         }
         self.load_packages();
@@ -2587,12 +2587,33 @@ impl AdbTools {
                                                 .text_color(theme.muted_foreground);
                                         }
                                         // 当前自动刷新间隔：独立小标签，跟 mDNS 标题口径一致。
+                                        // 自动刷新关闭时标签保留置灰，避免误以为仍在按间隔轮询。
+                                        let devices_interval_color =
+                                            if self.cfg.devices_auto_refresh {
+                                                theme.muted_foreground
+                                            } else {
+                                                theme.muted_foreground.alpha(
+                                                    theme.muted_foreground.a
+                                                        * theme.disabled_opacity,
+                                                )
+                                            };
                                         ui.text(format!(
                                             "每 {}",
                                             mdns_interval_label(self.cfg.devices_interval_secs)
                                         ))
                                         .text_sm()
-                                        .text_color(theme.muted_foreground);
+                                        .text_color(devices_interval_color);
+                                        if ui
+                                            .checkbox(
+                                                &mut self.cfg.devices_auto_refresh,
+                                                "自动刷新",
+                                            )
+                                            .changed()
+                                        {
+                                            store::save(&self.cfg);
+                                            // 重新开启时按当前时刻重排下一次轮询，避免放开开关立刻补跑一轮。
+                                            self.last_refresh = Instant::now();
+                                        }
                                         if ui
                                             .button("")
                                             .ghost()
@@ -2675,12 +2696,20 @@ impl AdbTools {
                                                 .text_color(theme.muted_foreground);
                                         }
                                         // 当前自动扫描间隔：独立小标签，不跟状态文字一起被截断。
+                                        // 自动扫描关闭时标签保留置灰，避免误以为仍在按间隔轮询。
+                                        let mdns_interval_color = if self.cfg.mdns_auto_refresh {
+                                            theme.muted_foreground
+                                        } else {
+                                            theme.muted_foreground.alpha(
+                                                theme.muted_foreground.a * theme.disabled_opacity,
+                                            )
+                                        };
                                         ui.text(format!(
                                             "每 {}",
                                             mdns_interval_label(self.cfg.mdns_interval_secs)
                                         ))
                                         .text_sm()
-                                        .text_color(theme.muted_foreground);
+                                        .text_color(mdns_interval_color);
                                         if let Some(summary) = summary {
                                             ui.text(summary)
                                                 .text_sm()
@@ -2695,6 +2724,18 @@ impl AdbTools {
                                                 .clicked()
                                         {
                                             ui.open_dialog("mdns_help");
+                                        }
+                                        if ui
+                                            .checkbox(&mut self.cfg.mdns_auto_refresh, "自动扫描")
+                                            .changed()
+                                        {
+                                            store::save(&self.cfg);
+                                            // 重新开启时按当前失败状态与配置间隔重排下一次扫描。
+                                            self.mdns_next_scan = Instant::now()
+                                                + scan_interval(
+                                                    self.mdns_fail_streak,
+                                                    self.cfg.mdns_interval_secs,
+                                                );
                                         }
                                         if ui
                                             .button("")
@@ -4676,6 +4717,16 @@ impl AdbTools {
                     self.mdns_next_scan = Instant::now()
                         + scan_interval(self.mdns_fail_streak, self.cfg.mdns_interval_secs);
                 }
+                if ui
+                    .checkbox(&mut self.cfg.mdns_auto_refresh, "自动扫描")
+                    .changed()
+                {
+                    store::save(&self.cfg);
+                    if self.cfg.mdns_auto_refresh {
+                        self.mdns_next_scan = Instant::now()
+                            + scan_interval(self.mdns_fail_streak, self.cfg.mdns_interval_secs);
+                    }
+                }
             });
             ui.text("连续失败两次后会临时退避到 5 分钟；手动刷新不受间隔限制")
                 .text_sm()
@@ -4701,6 +4752,15 @@ impl AdbTools {
                     store::save(&self.cfg);
                     // 新间隔立即生效：把下一次自动刷新按当前时刻重排，不等旧间隔跑完。
                     self.last_refresh = Instant::now();
+                }
+                if ui
+                    .checkbox(&mut self.cfg.devices_auto_refresh, "自动刷新")
+                    .changed()
+                {
+                    store::save(&self.cfg);
+                    if self.cfg.devices_auto_refresh {
+                        self.last_refresh = Instant::now();
+                    }
                 }
             });
             ui.text("手动点刷新按钮可立即获取最新状态")
