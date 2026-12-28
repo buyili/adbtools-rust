@@ -95,6 +95,16 @@ enum Msg {
         ok: bool,
         reason: String,
     },
+    /// 重命名设备的结果：写手机成功后才回写在线行与本地缓存；失败保持旧值。
+    /// `name` 为 None 表示清除别名，`key` 是缓存别名的身份键。
+    RenameDone {
+        id: u64,
+        ok: bool,
+        serial: String,
+        key: String,
+        name: Option<String>,
+        reason: String,
+    },
     Line {
         id: u64,
         line: String,
@@ -1099,6 +1109,31 @@ impl AdbTools {
                         self.notice(format!("关闭 TCP/IP 失败：{reason}"), true);
                     }
                 }
+                Msg::RenameDone {
+                    id,
+                    ok,
+                    serial,
+                    key,
+                    name,
+                    reason,
+                } => {
+                    self.finish_task(id, String::new(), ok);
+                    if ok {
+                        // 写手机成功后再回写在线行与本地缓存；失败保持旧值。
+                        if let Some(device) = self
+                            .connected
+                            .iter_mut()
+                            .find(|device| device.serial == serial)
+                        {
+                            device.custom_name = name.clone();
+                        }
+                        self.cfg.set_alias(&key, name.as_deref());
+                        store::save(&self.cfg);
+                        self.notice(reason, false);
+                    } else {
+                        self.notice(reason, true);
+                    }
+                }
                 Msg::Line { id, line } => {
                     if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
                         if !task.output.is_empty() {
@@ -1907,41 +1942,38 @@ impl AdbTools {
             .map(|device| device.identity_key().to_string())
             .unwrap_or_else(|| serial.clone());
         let name = name.trim().to_string();
+        // None 表示清除别名。
+        let target: Option<String> = (!name.is_empty()).then_some(name.clone());
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         let name_for_thread = name.clone();
+        let is_clear = name_for_thread.is_empty();
+        let key_for_thread = key.clone();
         thread::spawn(move || {
-            let ok = if name_for_thread.is_empty() {
+            let ok = if is_clear {
                 adb.clear_alias(&serial)
             } else {
                 adb.set_alias(&serial, &name_for_thread)
             };
-            let msg = if ok {
+            let reason = if ok {
                 format!(
                     "已{}设备名",
-                    if name_for_thread.is_empty() {
-                        "清除"
-                    } else {
-                        "设置"
-                    }
+                    if is_clear { "清除" } else { "设置" }
                 )
             } else {
                 "设备名写入失败（需要系统允许修改 global 设置）".to_string()
             };
-            let _ = tx.send(Msg::Done {
+            let _ = tx.send(Msg::RenameDone {
                 id,
-                output: msg,
                 ok,
+                serial,
+                key: key_for_thread,
+                name: target,
+                reason,
             });
             if let Some(waker) = &waker {
                 waker.wake();
             }
         });
-        if name.is_empty() {
-            self.cfg.set_alias(&key, None);
-        } else {
-            self.cfg.set_alias(&key, Some(&name));
-        }
-        store::save(&self.cfg);
     }
 
     fn resolve_command(&self) -> Option<Resolved> {
