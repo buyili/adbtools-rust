@@ -2754,7 +2754,8 @@ impl AdbTools {
         let acted = Cell::new(false);
 
         let (_, response) = ui
-            .container(
+            .container(Style::row())
+            .style(
                 Style::row()
                     .w_fill()
                     .items_center()
@@ -2763,6 +2764,8 @@ impl AdbTools {
                     .rounded(theme.radius_sm)
                     .bg(background),
             )
+            // 鼠标滑过整行高亮；已选中的行保持 selection 底色，不再叠 muted。
+            .hover(|s| if selected { s } else { s.bg(theme.muted) })
             .children_with_response(|ui| {
                 let icon = if device.wifi {
                     IconName::Wifi
