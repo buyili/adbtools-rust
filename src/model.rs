@@ -89,7 +89,7 @@ impl Device {
         }
     }
 
-    /// 设备真实名字，例如 “Xiaomi 12” 或 “OnePlus 9”。
+    /// 设备真实名字，例如 “Xiaomi · 12” 或 “OnePlus · 9”。
     pub fn real_name(&self) -> String {
         let brand = meaningful(&self.brand);
         let market = meaningful(&self.market_name);
@@ -97,12 +97,12 @@ impl Device {
 
         match market {
             Some(market) if Some(market) != model || brand.is_some() => Some(match brand {
-                Some(brand) => format!("{brand} {market}"),
+                Some(brand) => format!("{brand} · {market}"),
                 None => market.to_string(),
             }),
             _ => match model {
                 Some(model) => Some(match brand {
-                    Some(brand) => format!("{brand} {model}"),
+                    Some(brand) => format!("{brand} · {model}"),
                     None => model.to_string(),
                 }),
                 None => meaningful(&self.product).map(capitalize),
