@@ -5,7 +5,7 @@
 | 文件 | 作用 | 谁来维护 |
 | --- | --- | --- |
 | `dist-workspace.toml` | dist 的全局配置：平台、include、签名 | 手动改 |
-| `.github/workflows/release.yml` | CI：plan → build → sign → 上传 Release | **dist 生成，不要手改** |
+| `.github/workflows/release.yml` | CI：plan → build → sign → 上传 Release | **dist 生成**；Release 标题改为固定只显示 tag 名，见下文 |
 
 安装包只有一种：NSIS 编的 `setup.exe`（`packaging/windows/installer.nsi`）。**MSI 方案已整体移除**——`[dist] installers` 为空，不再需要 WiX（`candle.exe` / `light.exe`）、`wix\main.wxs` 和 `Cargo.toml` 里的 `[package.metadata.wix]`。
 
@@ -50,6 +50,12 @@ cargo-dist 的命名固定是 `应用名-target`（`adbtools-rust-x86_64-pc-wind
 - **本地分发 / 存档走 `scripts\pack.ps1`**，文件名带版本，压缩包里也带着 `README.md` 说明版本。
 
 真要连 Release 附件也带版本，只能改 dist 生成的 `release.yml`（需额外加 `allow-dirty = ["ci"]`，以后升级 dist 就不会再帮你更新 CI 了），或者另写一个 `release: published` 后处理 workflow 把附件重命名上传，两种都不建议，收益只是好看。
+
+### Release 标题只显示 tag 名
+
+dist 默认把 Release 标题取成 CHANGELOG 小节标题解析出的 `announcement_title`（形如 `v1.1.0 · 2026-12-28`，带日期段）。本仓库在 `release.yml` 的 `Create GitHub Release` 步骤里把 `--title` 改回纯 tag 名（`needs.plan.outputs.tag`），body 仍用 dist 生成的 `announcement_github_body`。
+
+这是对 dist 生成文件的一处**有意改动**：以后 `dist generate` 重新生成 CI 后，需要把这一处再改回来（`--title` 用 `$RELEASE_TAG` 而非 `$ANNOUNCEMENT_TITLE`）。CHANGELOG 小节标题里的日期照常保留，不影响 body 与归档。
 
 ## setup.exe（NSIS）
 
