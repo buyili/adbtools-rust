@@ -249,9 +249,11 @@ pub struct AdbTools {
     mdns_note: Option<String>,
     /// 是否已经扫过至少一次，没扫过就别在标题右侧写「发现 0 台」。
     mdns_scanned: bool,
-    /// 上一次扫描结果落到列表的时刻（本地时钟 `HH:MM:SS`）。存现成的字符串而不是
-    /// 时间戳：界面上只要这一个读数，不必再算时区；失败也记，好判断报错有多旧。
-    mdns_refreshed_at: Option<String>,
+    /// 上一次扫描结果落到列表的时刻（用来算「上次刷新 X 前」）。失败也记，好判断
+    /// 报错有多旧。
+    mdns_refreshed_at: Option<Instant>,
+    /// 上一次扫描结果落到列表的本地时钟读数（`HH:MM:SS`），只用于标题展示。
+    mdns_refreshed_at_clock: Option<String>,
     /// 最近一次失败的归类；成功就清空。`mdns_note` 是它的展示文案。
     mdns_issue: Option<adb::MdnsIssue>,
     /// 失败时抓到的后端字段与 Bonjour 状态，给「排查」对话框用（只读展示）。
@@ -278,6 +280,8 @@ pub struct AdbTools {
     last_refresh: Instant,
     /// 上一次在线设备列表**完成**刷新的时刻（`last_refresh` 是开始刷新的时刻，不能直接当完成时刻）。
     last_devices_refreshed: Option<Instant>,
+    /// 上一次在线设备列表完成刷新的本地时钟读数（`HH:MM:SS`），只用于标题展示。
+    last_devices_refreshed_at: Option<String>,
     mdns_next_scan: Instant,
     refresh_due: bool,
     /// adb server 卡死过（最近一次轮询拿不到有效结果）。只在状态翻转时提示一次。
@@ -384,6 +388,7 @@ impl AdbTools {
             mdns_note: None,
             mdns_scanned: false,
             mdns_refreshed_at: None,
+            mdns_refreshed_at_clock: None,
             mdns_issue: None,
             mdns_diag: None,
             mdns_fail_streak: 0,
@@ -403,6 +408,7 @@ impl AdbTools {
             scanning: false,
             last_refresh: Instant::now() - Duration::from_secs(60),
             last_devices_refreshed: None,
+            last_devices_refreshed_at: None,
             mdns_next_scan: Instant::now() - Duration::from_secs(60),
             refresh_due: false,
             adb_stalled: false,
@@ -877,6 +883,7 @@ impl AdbTools {
                         }
                         self.connected = devices;
                         self.last_devices_refreshed = Some(Instant::now());
+                        self.last_devices_refreshed_at = Some(clock_hms());
                     }
                     if let Some(id) = self.pending_refresh.take() {
                         self.finish_task(id, raw, !stalled);
@@ -897,7 +904,8 @@ impl AdbTools {
                     self.scanning = false;
                     // 数据的「新旧」就是结果落下来的这一刻：成功失败都记，失败时也能
                     // 看出这条报错是刚发生的还是几分钟前的。
-                    self.mdns_refreshed_at = Some(clock_hms());
+                    self.mdns_refreshed_at = Some(Instant::now());
+                    self.mdns_refreshed_at_clock = Some(clock_hms());
                     match result {
                         Ok(services) => {
                             // 只留能直接 connect 的服务类型，同一地址只留一条。
@@ -2563,12 +2571,28 @@ impl AdbTools {
                                         } else {
                                             last_label.map(|label| format!("上次刷新 {label}"))
                                         };
+                                        // 在线设备是本地 adb 列表：再加一个固定时钟读数，
+                                        // 上次刷新具体到时分秒，避免「X 分钟前」看不出哪一帧。
+                                        let stamp =
+                                            self.last_devices_refreshed_at.as_ref().cloned();
                                         if let Some(status) = status {
                                             ui.text(status)
                                                 .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .truncate();
                                         }
+                                        if let Some(stamp) = stamp {
+                                            ui.text(stamp)
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground);
+                                        }
+                                        // 当前自动刷新间隔：独立小标签，跟 mDNS 标题口径一致。
+                                        ui.text(format!(
+                                            "每 {}",
+                                            mdns_interval_label(self.cfg.devices_interval_secs)
+                                        ))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground);
                                         if ui
                                             .button("")
                                             .ghost()
@@ -2603,17 +2627,17 @@ impl AdbTools {
                                     ui.text(format!("Local（mDNS）（{}）", mdns.len()))
                                         .font_semibold();
                                     ui.row().gap(6).items_center().children(|ui| {
-                                        // 状态文字统一以「上次刷新时间」打头：这一行要
+                                        // 状态文字统一以「上次刷新 X 前」打头：这一行要
                                         // truncate，放前面才不会被先截掉，也一眼看出列表多旧。
-                                        let stamp = self.mdns_refreshed_at.clone();
+                                        let ago = self.mdns_refreshed_at.map(ago_label);
                                         let status = if self.scanning {
-                                            Some(match &stamp {
-                                                Some(stamp) => format!("扫描中… · 上次 {stamp}"),
+                                            Some(match &ago {
+                                                Some(ago) => format!("扫描中… · 上次 {ago}"),
                                                 None => "扫描中…".to_string(),
                                             })
                                         } else if let Some(note) = &self.mdns_note {
-                                            Some(match &stamp {
-                                                Some(stamp) => format!("{stamp} · {note}"),
+                                            Some(match &ago {
+                                                Some(ago) => format!("上次 {ago} · {note}"),
                                                 None => note.clone(),
                                             })
                                         } else if self.mdns_scanned {
@@ -2634,8 +2658,8 @@ impl AdbTools {
                                             } else {
                                                 format!("发现 {found} 台")
                                             };
-                                            Some(match &stamp {
-                                                Some(stamp) => format!("{stamp} · {summary}"),
+                                            Some(match &ago {
+                                                Some(ago) => format!("上次 {ago} · {summary}"),
                                                 None => summary,
                                             })
                                         } else {
@@ -2646,6 +2670,12 @@ impl AdbTools {
                                                 .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .truncate();
+                                        }
+                                        // 固定时钟读数：在「X 前」后面补一个 HH:MM:SS，看出是哪一帧。
+                                        if let Some(stamp) = &self.mdns_refreshed_at_clock {
+                                            ui.text(stamp.as_str())
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground);
                                         }
                                         // 当前自动扫描间隔：独立小标签，不跟状态文字一起被截断。
                                         ui.text(format!(
