@@ -70,7 +70,7 @@ fn is_transient(out: &Out) -> bool {
 }
 
 /// 设备列表 6 秒：本机实测 server 冷启动（客户端顺手把 daemon 拉起来）就要 2.1 秒，
-/// 得留出余量；真卡死时 6 秒足够判断，界面下一轮 10 秒还会再来一次。
+/// 得留出余量；真卡死时 6 秒足够判断，界面会按配置的刷新间隔再来一次。
 const DEVICES_TIMEOUT: Duration = Duration::from_secs(6);
 /// 单台设备的信息补全 6 秒：`getprop` 串一次正常不到 1 秒。
 const ENRICH_TIMEOUT: Duration = Duration::from_secs(6);

@@ -4,8 +4,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::model::{
-    now_ms, Config, DevState, Device, Origin, ScrcpyOptions, ThemeMode, MDNS_INTERVAL_DEFAULT,
-    MDNS_INTERVAL_MAX, MDNS_INTERVAL_MIN,
+    now_ms, Config, DevState, Device, Origin, ScrcpyOptions, ThemeMode, DEVICES_INTERVAL_DEFAULT,
+    DEVICES_INTERVAL_MAX, DEVICES_INTERVAL_MIN, MDNS_INTERVAL_DEFAULT, MDNS_INTERVAL_MAX,
+    MDNS_INTERVAL_MIN,
 };
 
 const FILE_NAME: &str = "settings.ini";
@@ -71,6 +72,10 @@ fn serialize(config: &Config) -> String {
         "mdns.intervalSecs={}\n",
         config.mdns_interval_secs
     ));
+    out.push_str(&format!(
+        "devices.intervalSecs={}\n",
+        config.devices_interval_secs
+    ));
     if !config.adb_path.trim().is_empty() {
         out.push_str(&format!("tool.adb={}\n", escape(&config.adb_path)));
     }
@@ -129,6 +134,13 @@ fn parse(text: &str) -> Config {
                     .unwrap_or(MDNS_INTERVAL_DEFAULT)
                     .clamp(MDNS_INTERVAL_MIN, MDNS_INTERVAL_MAX);
             }
+            "devices.intervalSecs" => {
+                config.devices_interval_secs = value
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap_or(DEVICES_INTERVAL_DEFAULT)
+                    .clamp(DEVICES_INTERVAL_MIN, DEVICES_INTERVAL_MAX);
+            }
             "tool.adb" => config.adb_path = unescape(value),
             "tool.scrcpy" => config.scrcpy_path = unescape(value),
             "alias" => {
@@ -171,6 +183,9 @@ fn parse(text: &str) -> Config {
     config.mdns_interval_secs = config
         .mdns_interval_secs
         .clamp(MDNS_INTERVAL_MIN, MDNS_INTERVAL_MAX);
+    config.devices_interval_secs = config
+        .devices_interval_secs
+        .clamp(DEVICES_INTERVAL_MIN, DEVICES_INTERVAL_MAX);
     config
 }
 

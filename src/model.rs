@@ -266,12 +266,19 @@ pub struct Config {
     pub update_check_ms: i64,
     /// mDNS 自动扫描的正常间隔（秒）；连续失败两次后会临时退避到 5 分钟。
     pub mdns_interval_secs: u32,
+    /// 在线设备列表自动刷新的间隔（秒）。
+    pub devices_interval_secs: u32,
 }
 
 /// mDNS 正常扫描间隔的合法范围：下限避免频繁卡 6 秒超时，上限不超过 5 分钟。
 pub const MDNS_INTERVAL_MIN: u32 = 10;
 pub const MDNS_INTERVAL_MAX: u32 = 300;
 pub const MDNS_INTERVAL_DEFAULT: u32 = 30;
+
+/// 在线设备自动刷新间隔的合法范围：下限避免频繁拉起 adb，上限不超过 5 分钟。
+pub const DEVICES_INTERVAL_MIN: u32 = 5;
+pub const DEVICES_INTERVAL_MAX: u32 = 300;
+pub const DEVICES_INTERVAL_DEFAULT: u32 = 30;
 
 impl Default for Config {
     fn default() -> Self {
@@ -286,6 +293,7 @@ impl Default for Config {
             check_updates: true,
             update_check_ms: 0,
             mdns_interval_secs: MDNS_INTERVAL_DEFAULT,
+            devices_interval_secs: DEVICES_INTERVAL_DEFAULT,
         }
     }
 }

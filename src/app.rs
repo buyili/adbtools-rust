@@ -276,6 +276,8 @@ pub struct AdbTools {
     refreshing: bool,
     scanning: bool,
     last_refresh: Instant,
+    /// 上一次在线设备列表**完成**刷新的时刻（`last_refresh` 是开始刷新的时刻，不能直接当完成时刻）。
+    last_devices_refreshed: Option<Instant>,
     mdns_next_scan: Instant,
     refresh_due: bool,
     /// adb server 卡死过（最近一次轮询拿不到有效结果）。只在状态翻转时提示一次。
@@ -400,6 +402,7 @@ impl AdbTools {
             refreshing: false,
             scanning: false,
             last_refresh: Instant::now() - Duration::from_secs(60),
+            last_devices_refreshed: None,
             mdns_next_scan: Instant::now() - Duration::from_secs(60),
             refresh_due: false,
             adb_stalled: false,
@@ -593,7 +596,8 @@ impl AdbTools {
         if !external.is_empty() {
             self.accept_external(external);
         }
-        let due = self.refresh_due || self.last_refresh.elapsed() > Duration::from_secs(10);
+        let devices_interval = Duration::from_secs(self.cfg.devices_interval_secs as u64);
+        let due = self.refresh_due || self.last_refresh.elapsed() > devices_interval;
         if due && !self.refreshing {
             self.refresh(false);
         }
@@ -864,7 +868,7 @@ impl AdbTools {
                             self.adb_stalled = true;
                             let first = raw.lines().find(|line| !line.trim().is_empty());
                             let hint = first.unwrap_or("adb 无响应").trim().to_string();
-                            self.notice(format!("adb 无响应，10 秒后重试：{hint}"), true);
+                            self.notice(format!("adb 无响应，稍后重试：{hint}"), true);
                         }
                     } else {
                         if self.adb_stalled {
@@ -872,6 +876,7 @@ impl AdbTools {
                             self.notice("adb 已恢复", false);
                         }
                         self.connected = devices;
+                        self.last_devices_refreshed = Some(Instant::now());
                     }
                     if let Some(id) = self.pending_refresh.take() {
                         self.finish_task(id, raw, !stalled);
@@ -1982,10 +1987,7 @@ impl AdbTools {
                 adb.set_alias(&serial, &name_for_thread)
             };
             let reason = if ok {
-                format!(
-                    "已{}设备名",
-                    if is_clear { "清除" } else { "设置" }
-                )
+                format!("已{}设备名", if is_clear { "清除" } else { "设置" })
             } else {
                 "设备名写入失败（需要系统允许修改 global 设置）".to_string()
             };
@@ -2552,17 +2554,33 @@ impl AdbTools {
                                 .children(|ui| {
                                     ui.text(format!("Devices（{}）", online.len()))
                                         .font_semibold();
-                                    if ui
-                                        .button("")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Refresh)
-                                        .icon_only()
-                                        .tooltip("立即刷新")
-                                        .clicked()
-                                    {
-                                        self.refresh(true);
-                                    }
+                                    ui.row().gap(6).items_center().children(|ui| {
+                                        let last_label = self
+                                            .last_devices_refreshed
+                                            .map(|since| ago_label(since));
+                                        let status = if self.refreshing {
+                                            Some("刷新中…".to_string())
+                                        } else {
+                                            last_label.map(|label| format!("上次刷新 {label}"))
+                                        };
+                                        if let Some(status) = status {
+                                            ui.text(status)
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .truncate();
+                                        }
+                                        if ui
+                                            .button("")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Refresh)
+                                            .icon_only()
+                                            .tooltip("立即刷新")
+                                            .clicked()
+                                        {
+                                            self.refresh(true);
+                                        }
+                                    });
                                 });
                             if online.is_empty() {
                                 ui.text(
@@ -2933,6 +2951,44 @@ impl AdbTools {
                     }
                 }
             });
+
+        // 在线（已连接）设备行右键弹出常用命令菜单：需要设备的命令以这台行设备为目标，
+        // 不依赖全局选中；不需要设备的全局命令照常列出。每条给「执行」和「填入输入框」。
+        // 已知限制（cpui 0.2.1）：行内普通按钮与 close_popover 都不会让右键菜单自动收起，
+        // 详见 docs/features.md「设备行右键菜单关闭限制」；顶部先挂一条说明，点完需手动关。
+        if online {
+            ui.context_menu(&response).children(|ui| {
+                ui.text("常用命令 · 点填入选中本机，点完需手动关闭")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+                for example in command_examples() {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(4)
+                        .children(|ui| {
+                            let item = ui.menu_item(elide(&example.args, 40));
+                            if item.tooltip(example.args.clone()).clicked() {
+                                self.run_example_on(example, Some(&serial));
+                                ui.close_popover();
+                            }
+                            if ui
+                                .button("填入")
+                                .ghost()
+                                .small()
+                                .tooltip("填入输入框，改完再跑")
+                                .clicked()
+                            {
+                                self.cmd = example.args.clone();
+                                self.selected = Some(serial.clone());
+                                self.focus_command = true;
+                                ui.close_popover();
+                            }
+                        });
+                }
+            });
+        }
 
         // 探活没过的行给一句解释：这条多半是 mDNS 缓存里的旧地址，别让人以为设备坏了。
         if mdns_dead {
@@ -3743,15 +3799,24 @@ impl AdbTools {
     ///
     /// 和命令框执行一样带上 [`Rerun`]，否则输出区那条的「填入 / 重跑」会是灰的。
     fn run_example(&mut self, example: &Example) {
-        if example.need_device && self.selected.is_none() {
-            self.notice("先选一台设备", true);
-            return;
-        }
+        self.run_example_on(example, None);
+    }
+
+    /// 在指定设备上跑示例命令：显式传 `target_serial` 时（如从某台设备行的右键菜单）
+    /// 直接以它为目标，不要求全局先选中；未传则沿用当前选中设备。
+    fn run_example_on(&mut self, example: &Example, target_serial: Option<&str>) {
         let serial = if example.need_device {
-            self.selected.clone().unwrap_or_default()
+            target_serial
+                .map(str::to_string)
+                .or_else(|| self.selected.clone())
+                .unwrap_or_default()
         } else {
             String::new()
         };
+        if example.need_device && serial.is_empty() {
+            self.notice("先选一台设备", true);
+            return;
+        }
         let args = example_args(
             &example.args,
             if example.need_device {
@@ -4583,6 +4648,32 @@ impl AdbTools {
 
             ui.separator();
 
+            // 在线设备列表自动刷新间隔。
+            ui.text("在线设备").font_medium();
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text("刷新间隔")
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .w(60);
+                if ui
+                    .select(
+                        &mut self.cfg.devices_interval_secs,
+                        DEVICES_INTERVAL_OPTIONS,
+                    )
+                    .w(120)
+                    .changed()
+                {
+                    store::save(&self.cfg);
+                    // 新间隔立即生效：把下一次自动刷新按当前时刻重排，不等旧间隔跑完。
+                    self.last_refresh = Instant::now();
+                }
+            });
+            ui.text("手动点刷新按钮可立即获取最新状态")
+                .text_sm()
+                .text_color(theme.muted_foreground);
+
+            ui.separator();
+
             // 关闭按钮的行为：藏到托盘还是直接退出。
             ui.text("关闭窗口").font_medium();
             let mut close_to_tray = self.cfg.close_to_tray;
@@ -5065,8 +5156,31 @@ fn mdns_interval_label(secs: u32) -> String {
     }
 }
 
+/// 上一次刷新距今的口语化展示：<1 分钟说「x 秒前」，≥1 分钟说「x 分钟前」。
+fn ago_label(since: Instant) -> String {
+    let elapsed = since.elapsed();
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        format!("{} 秒前", secs)
+    } else if secs < 3600 {
+        format!("{} 分钟前", secs / 60)
+    } else {
+        format!("{} 小时前", secs / 3600)
+    }
+}
+
 /// 设置对话框里可选的 mDNS 扫描间隔（秒 → 展示文案）。
 const MDNS_INTERVAL_OPTIONS: &[(u32, &str)] = &[
+    (10, "10 秒"),
+    (15, "15 秒"),
+    (30, "30 秒"),
+    (60, "1 分钟"),
+    (120, "2 分钟"),
+    (300, "5 分钟"),
+];
+
+/// 设置对话框里可选的在线设备刷新间隔（秒 → 展示文案）。
+const DEVICES_INTERVAL_OPTIONS: &[(u32, &str)] = &[
     (10, "10 秒"),
     (15, "15 秒"),
     (30, "30 秒"),
@@ -5468,6 +5582,20 @@ mod tests {
         assert_eq!(hms_text(9, 5, 3), "09:05:03");
         assert_eq!(hms_text(14, 5, 32), "14:05:32");
         assert_eq!(hms_text(23, 59, 59), "23:59:59");
+    }
+
+    /// 上次刷新距今：秒级 / 分钟级 / 小时级三档换算。
+    #[test]
+    fn ago_label_units() {
+        let now = Instant::now();
+        assert_eq!(ago_label(now), "0 秒前");
+        assert_eq!(ago_label(now - Duration::from_secs(45)), "45 秒前");
+        assert_eq!(ago_label(now - Duration::from_secs(90)), "1 分钟前");
+        assert_eq!(
+            ago_label(now - Duration::from_secs(3 * 60 + 40)),
+            "3 分钟前"
+        );
+        assert_eq!(ago_label(now - Duration::from_secs(3600)), "1 小时前");
     }
 
     /// 连败两次才退到 5 分钟：单次失败多半是偶发（手机刚好在断开重连）。
