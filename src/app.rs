@@ -4003,7 +4003,7 @@ impl AdbTools {
             ui.text("名字写在手机的 global 设置里，换电脑也能读回来")
                 .text_sm()
                 .text_color(theme.muted_foreground);
-            // 常驻展示当前设备名：没有别名时就是品牌 + 型号 / serial。
+            // 常驻展示原始设备名（品牌 + 型号 / serial），不跟随别名。
             let current = self
                 .connected
                 .iter()
@@ -4014,13 +4014,13 @@ impl AdbTools {
                         .iter()
                         .find(|device| Some(&device.serial) == self.rename_serial.as_ref())
                 })
-                .map(|device| device.display_name())
+                .map(|device| device.real_name())
                 .unwrap_or_else(|| "未选择设备".to_string());
             ui.text_input(&mut self.rename_buf)
                 .placeholder("例如 主力机")
                 .w_fill()
                 .autofocus();
-            ui.text(format!("当前设备：{current}"))
+            ui.text(format!("原始设备：{current}"))
                 .text_sm()
                 .text_color(theme.muted_foreground);
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
