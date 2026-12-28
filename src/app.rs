@@ -2708,10 +2708,7 @@ impl AdbTools {
                     } else {
                         device.display_name()
                     };
-                    ui.text(title)
-                        .text_sm()
-                        .font_medium()
-                        .truncate();
+                    ui.text(title).text_sm().font_medium().truncate();
                     let sub = if is_history {
                         format!("{} · {}", device.serial, last_seen_text(device.last_seen))
                     } else if is_mdns {
@@ -3509,6 +3506,7 @@ impl AdbTools {
         let locked = task.status == TaskStatus::Running;
         let repeatable = task.rerun.is_some() && !locked;
         let mut do_copy = false;
+        let mut do_copy_out = false;
         let mut do_view = false;
         let mut do_fill = false;
         let mut do_rerun = false;
@@ -3521,7 +3519,7 @@ impl AdbTools {
                     .text_color(theme.foreground)
                     .w_fill()
                     .selectable();
-                // 四个操作按钮贴着命令右边，和 Flutter 版一一对应。命令已经 w_fill，
+                // 五个操作按钮贴着命令右边，和 Flutter 版一一对应。命令已经 w_fill，
                 // 按钮只占固定宽度，长命令还是照常折行。
                 ui.row().gap(2).items_center().children(|ui| {
                     let why = if locked {
@@ -3529,6 +3527,7 @@ impl AdbTools {
                     } else {
                         "这条不是从命令框执行的"
                     };
+                    let has_output = !task.output.trim().is_empty();
                     do_copy = ui
                         .button("")
                         .ghost()
@@ -3536,6 +3535,19 @@ impl AdbTools {
                         .icon(IconName::Copy)
                         .icon_only()
                         .tooltip("复制命令")
+                        .clicked();
+                    do_copy_out = ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Copy)
+                        .icon_only()
+                        .disabled(!has_output)
+                        .tooltip(if has_output {
+                            "复制输出"
+                        } else {
+                            "输出为空，没有可复制的内容"
+                        })
                         .clicked();
                     do_view = ui
                         .button("")
@@ -3595,6 +3607,10 @@ impl AdbTools {
         if do_copy {
             ui.copy_text(&task.cmd);
             self.notice("已复制命令", false);
+        }
+        if do_copy_out {
+            ui.copy_text(&task.output);
+            self.notice("已复制输出", false);
         }
         if do_view {
             self.output_dialog = Some((task.cmd.clone(), task.output.clone()));
@@ -5037,7 +5053,11 @@ fn mdns_instance_id(instance: &str) -> Option<String> {
     let rest = trimmed.strip_prefix("adb-")?;
     let id = rest.split('-').next()?;
     let id = id.trim();
-    if id.is_empty() { None } else { Some(id.to_string()) }
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
+    }
 }
 
 /// 这条 mDNS 发现是不是已经连着了：连着的那台可能是 ip:port，也可能是 mDNS 名字（无线调试）。
