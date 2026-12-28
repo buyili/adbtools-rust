@@ -50,7 +50,7 @@
 | 属性补全 | 一台设备一次 `shell` 往返读 7 项：`ro.product.brand`、`ro.product.marketname`、`ro.product.model`、`ro.serialno`、`ro.boot.serialno`、`adb_tools_device_name`、`android_id` | `adb::Adb::enrich` |
 | 显示名 | 优先级：手机端自定义名 > 品牌 + 市场名 / 型号 > product > serial | `model::Device::{display_name,real_name}` |
 | 自定义名解码 | 手机端以 `b64:` 前缀存 base64，按 base64url 规则解码，兼容无填充 | `adb::decode_alias`、`adb::base64_decode` |
-| 硬件身份 | `ro.serialno` > `ro.boot.serialno` > `android_id:<值>`；都没有时退化用 serial 比较 | `model::Device::{identity_key,is_same}` |
+| 硬件身份 | 在线设备：`ro.serialno` > `ro.boot.serialno` > `android_id:<值>`；都没有时退化用 serial 比较。离线 mDNS 发现项不发 shell，从实例名 `adb-<id>[-随机后缀]` 提取 `adb-` 后第一段作为硬件 ID（先去 ` (2)` 重名序号），取不到则 None | `model::Device::{identity_key,is_same}`、`app::mdns_instance_id` |
 | 双 transport 去重 | 同一台手机可能同时以 mDNS 名字和 `ip:port` 各占一条；认出硬件号相同后丢掉 mDNS 那条（`ip:port` 能重连、能进历史）。硬件号读不到就不猜 | `app::dedupe_mdns_transports` |
 | mDNS 形式的 serial | `adb-xxxx._adb-tls-connect._tcp` 能直接当 `-s` 用，但不写进历史（每次重连都会变）；实例名带 ` (2)` 这类重名后缀时照样可用 | `adb::is_mdns_service_serial`、`adb::strip_dup_suffix` |
 | mDNS 已连判定 | `Local（mDNS）` 里只列「还没连上」的服务：主机相同或 mDNS 实例名相同就隐藏。实例名比较前两边都去掉 ` (2)` 重名后缀，避免同一台手机（旧端口残留 + 新端口）多列一行 | `app::mdns_already_connected`、`adb::strip_dup_suffix` |

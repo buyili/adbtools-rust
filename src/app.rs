@@ -2696,7 +2696,19 @@ impl AdbTools {
                     theme.muted_foreground
                 });
                 ui.column().w(Sizing::Grow(1.0)).gap(1).children(|ui| {
-                    ui.text(device.display_name())
+                    // mDNS 是离线发现项，没有品牌型号、也没读手机侧自定义名；第一行默认
+                    // 显示 ip:port，本地缓存里有别名时跟在地址后面。
+                    let title = if is_mdns {
+                        match self.cfg.alias_of(device) {
+                            Some(name) if !name.trim().is_empty() => {
+                                format!("{} · {}", device.serial, name.trim())
+                            }
+                            _ => device.serial.clone(),
+                        }
+                    } else {
+                        device.display_name()
+                    };
+                    ui.text(title)
                         .text_sm()
                         .font_medium()
                         .truncate();
@@ -5005,9 +5017,27 @@ fn mdns_devices(services: Vec<adb::MdnsService>) -> Vec<Device> {
             state: DevState::Offline,
             // 实例名留着：靠它认出「无线调试连着、serial 是 mDNS 名字」的行。
             device: service.instance.clone(),
+            // 离线发现项不发 shell enrich，但实例名 `adb-<id>[-随机后缀]` 里就内嵌了
+            // 设备 ID，取出来填到 hardware_id，让 mDNS 行能按硬件身份命中缓存别名与历史。
+            // 注意：_adb._tcp 与 tls-connect 两条服务各自独立成行，不在这里跨类型归并。
+            hardware_id: mdns_instance_id(&service.instance),
             ..Default::default()
         })
         .collect()
+}
+
+/// 从 mDNS 实例名里提取设备 ID：
+/// - `adb-4898d106` → `4898d106`（老式 `_adb._tcp`）
+/// - `adb-4898d106-6o5tOo` → `4898d106`（无线调试，丢掉随机后缀）
+/// - `adb-4898d106-6o5tOo (2)` → `4898d106`（先去重名序号再切）
+///
+/// 取不到合法段（没有 `adb-` 前缀、ID 为空）时返回 None，不硬塞一个 serial 当身份。
+fn mdns_instance_id(instance: &str) -> Option<String> {
+    let trimmed = adb::strip_dup_suffix(instance.trim()).to_string();
+    let rest = trimmed.strip_prefix("adb-")?;
+    let id = rest.split('-').next()?;
+    let id = id.trim();
+    if id.is_empty() { None } else { Some(id.to_string()) }
 }
 
 /// 这条 mDNS 发现是不是已经连着了：连着的那台可能是 ip:port，也可能是 mDNS 名字（无线调试）。
@@ -5492,8 +5522,51 @@ mod tests {
             .find(|device| device.serial == "192.168.1.116:5555")
             .expect("老式 _adb._tcp 行要留下来");
         assert_eq!(legacy.device, "adb-bb0c022c", "实例名要留，副标题照着显示");
+        assert_eq!(
+            legacy.hardware_id,
+            Some("bb0c022c".to_string()),
+            "老式服务从实例名提取设备 ID"
+        );
         assert!(legacy.wifi);
         assert_eq!(legacy.origin, Origin::Mdns);
+
+        let tls = list
+            .iter()
+            .find(|device| device.serial == "192.168.1.117:38455")
+            .expect("无线调试服务行要留下来");
+        assert_eq!(
+            tls.hardware_id,
+            Some("4898d106".to_string()),
+            "无线调试服务丢掉随机后缀后取第一段 ID"
+        );
+        let tls_dup = list
+            .iter()
+            .find(|device| device.serial == "192.168.1.117:42175")
+            .expect("重名 (2) 行也要留下来");
+        assert_eq!(
+            tls_dup.hardware_id,
+            Some("4898d106".to_string()),
+            "去重名序号后再提取 ID"
+        );
+    }
+
+    #[test]
+    fn mdns_instance_id_parses_all_name_shapes() {
+        assert_eq!(
+            mdns_instance_id("adb-4898d106"),
+            Some("4898d106".to_string())
+        );
+        assert_eq!(
+            mdns_instance_id("adb-4898d106-6o5tOo"),
+            Some("4898d106".to_string())
+        );
+        assert_eq!(
+            mdns_instance_id("adb-4898d106-6o5tOo (2)"),
+            Some("4898d106".to_string())
+        );
+        // 没有 adb- 前缀、或 ID 段为空时不硬塞身份。
+        assert_eq!(mdns_instance_id("studio-ab12cd34"), None);
+        assert_eq!(mdns_instance_id("adb-"), None);
     }
 
     #[test]
