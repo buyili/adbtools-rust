@@ -2840,7 +2840,8 @@ impl AdbTools {
                         if ui.menu_item("重命名设备").clicked() {
                             acted.set(true);
                             self.rename_serial = Some(serial.clone());
-                            self.rename_buf = device.custom_name.clone().unwrap_or_default();
+                            // 没有自定义名时，框里填入设备真实名，方便在它基础上改。
+                            self.rename_buf = device.display_name();
                             ui.open_dialog("rename");
                             ui.close_popover();
                         }
@@ -3998,13 +3999,30 @@ impl AdbTools {
         let mut rename_now = false;
         ui.dialog("rename").title("Rename device").children(|ui| {
             let theme = ui.theme();
+            // 常驻说明：名字写在手机 global 设置里，换电脑也能读回来；下方同时显示当前设备名。
             ui.text("名字写在手机的 global 设置里，换电脑也能读回来")
                 .text_sm()
                 .text_color(theme.muted_foreground);
+            // 常驻展示当前设备名：没有别名时就是品牌 + 型号 / serial。
+            let current = self
+                .connected
+                .iter()
+                .find(|device| Some(&device.serial) == self.rename_serial.as_ref())
+                .or_else(|| {
+                    self.cfg
+                        .history
+                        .iter()
+                        .find(|device| Some(&device.serial) == self.rename_serial.as_ref())
+                })
+                .map(|device| device.display_name())
+                .unwrap_or_else(|| "未选择设备".to_string());
             ui.text_input(&mut self.rename_buf)
                 .placeholder("例如 主力机")
                 .w_fill()
                 .autofocus();
+            ui.text(format!("当前设备：{current}"))
+                .text_sm()
+                .text_color(theme.muted_foreground);
             ui.row().w_fill().gap(8).justify_end().children(|ui| {
                 if ui.button("Cancel").outline().clicked() {
                     ui.close_dialog("rename");
