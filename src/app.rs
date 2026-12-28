@@ -2630,16 +2630,17 @@ impl AdbTools {
                                         // 状态文字统一以「上次刷新 X 前」打头：这一行要
                                         // truncate，放前面才不会被先截掉，也一眼看出列表多旧。
                                         let ago = self.mdns_refreshed_at.map(ago_label);
-                                        let status = if self.scanning {
+                                        let ago_text = if self.scanning {
                                             Some(match &ago {
                                                 Some(ago) => format!("扫描中… · 上次 {ago}"),
                                                 None => "扫描中…".to_string(),
                                             })
-                                        } else if let Some(note) = &self.mdns_note {
-                                            Some(match &ago {
-                                                Some(ago) => format!("上次 {ago} · {note}"),
-                                                None => note.clone(),
-                                            })
+                                        } else {
+                                            ago.map(|label| format!("上次 {label}"))
+                                        };
+                                        // 发现汇总（或失败原因）单独放最后，不跟距今一起被截断。
+                                        let summary = if let Some(note) = &self.mdns_note {
+                                            Some(note.clone())
                                         } else if self.mdns_scanned {
                                             // 数字按过滤后的列表算：连上的设备不再占一行，
                                             // 这里跟着变 0，不会和标题里的条数打架。
@@ -2653,20 +2654,16 @@ impl AdbTools {
                                                         == Some(&false)
                                                 })
                                                 .count();
-                                            let summary = if dead > 0 {
+                                            Some(if dead > 0 {
                                                 format!("发现 {found} 台 · {dead} 个未响应")
                                             } else {
                                                 format!("发现 {found} 台")
-                                            };
-                                            Some(match &ago {
-                                                Some(ago) => format!("上次 {ago} · {summary}"),
-                                                None => summary,
                                             })
                                         } else {
                                             None
                                         };
-                                        if let Some(status) = status {
-                                            ui.text(status)
+                                        if let Some(text) = ago_text {
+                                            ui.text(text)
                                                 .text_sm()
                                                 .text_color(theme.muted_foreground)
                                                 .truncate();
@@ -2684,6 +2681,11 @@ impl AdbTools {
                                         ))
                                         .text_sm()
                                         .text_color(theme.muted_foreground);
+                                        if let Some(summary) = summary {
+                                            ui.text(summary)
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground);
+                                        }
                                         if self.mdns_issue.is_some()
                                             && ui
                                                 .button("排查")
