@@ -8,6 +8,9 @@ ADB Tools（Rust + CPUI 版）的版本变更记录，按时间倒序排列，�
 
 ## 未发布
 
+### 改进
+- 「完整输出」弹窗底部加**复制命令 / 复制输出**按钮；输出为空时「复制输出」置灰。
+
 ### 构建与发布
 - NSIS Setup 工作流的 `actions/checkout` 由 v4 升到 v6，消掉 GitHub Actions 的 Node.js 20 弃用注解。
 

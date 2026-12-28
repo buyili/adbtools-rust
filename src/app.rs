@@ -3964,6 +3964,8 @@ impl AdbTools {
 
         // 「查看完整输出」：内容在关闭后仍然留着，等淡出动画走完（同 `qr_view`）。
         let output_view = self.output_dialog.clone();
+        let mut copy_cmd = false;
+        let mut copy_out = false;
         ui.dialog("output").title("完整输出").children(|ui| {
             let theme = ui.theme();
             match &output_view {
@@ -3990,12 +3992,41 @@ impl AdbTools {
                         .text_color(theme.muted_foreground);
                 }
             }
-            ui.row().w_fill().justify_end().children(|ui| {
+            let has_cmd = output_view.is_some();
+            let has_output = output_view
+                .as_ref()
+                .map(|(_, out)| !out.trim().is_empty())
+                .unwrap_or(false);
+            ui.row().w_fill().justify_between().children(|ui| {
+                ui.row().gap(8).items_center().children(|ui| {
+                    copy_cmd = ui
+                        .button("复制命令")
+                        .ghost()
+                        .icon(IconName::Copy)
+                        .disabled(!has_cmd)
+                        .clicked();
+                    copy_out = ui
+                        .button("复制输出")
+                        .ghost()
+                        .icon(IconName::Copy)
+                        .disabled(!has_output)
+                        .clicked();
+                });
                 if ui.button("Close").outline().clicked() {
                     ui.close_dialog("output");
                 }
             });
         });
+        if let Some((cmd, output)) = &output_view {
+            if copy_cmd {
+                ui.copy_text(cmd);
+                self.notice("已复制命令", false);
+            }
+            if copy_out && !output.trim().is_empty() {
+                ui.copy_text(output.as_str());
+                self.notice("已复制输出", false);
+            }
+        }
 
         // 高危命令重跑前确认。
         let pending = self.pending_rerun.clone();
