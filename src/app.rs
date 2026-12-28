@@ -1200,6 +1200,12 @@ impl AdbTools {
         device.serial.clone()
     }
 
+    /// mDNS 条目是否对应某台已连接设备：按硬件 ID / serial / 实例名或主机名匹配。
+    fn mdns_is_connected(&self, device: &Device) -> bool {
+        self.connected.iter().any(|online| online.is_same(device))
+            || mdns_already_connected(device, &self.connected)
+    }
+
     /// 把在线设备写进历史记录（同一台机器只留一条）。
     fn merge_history(&mut self) {
         let now = now_ms();
@@ -2719,6 +2725,8 @@ impl AdbTools {
         let serial = device.serial.clone();
         let is_history = device.origin == Origin::History;
         let is_mdns = device.origin == Origin::Mdns;
+        // mDNS 条目是否已有一台同机处于已连接状态。
+        let mdns_linked = is_mdns && self.mdns_is_connected(device);
         // mDNS 条目的探活结论：只有「探过且没通」才标。还没探完（查不到）不标，
         // 免得刚刷新那一瞬整列闪一下警告。
         let mdns_dead = is_mdns && self.mdns_alive.get(&device.serial) == Some(&false);
@@ -2781,6 +2789,9 @@ impl AdbTools {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .truncate();
+                        if mdns_linked {
+                            ui.text("已连接").text_sm().text_color(theme.accent);
+                        }
                         if mdns_dead {
                             ui.icon(IconName::Warning).text_color(theme.warning);
                             ui.text("端口未响应").text_sm().text_color(theme.warning);
