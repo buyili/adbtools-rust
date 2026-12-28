@@ -1179,6 +1179,27 @@ impl AdbTools {
         }
     }
 
+    /// 按硬件 ID / serial 在历史缓存里找一条已存过的设备（含品牌、型号等原始信息）。
+    fn history_by_identity(&self, device: &Device) -> Option<&Device> {
+        self.cfg.history.iter().find(|saved| saved.is_same(device))
+    }
+
+    /// mDNS 离线条目：先查缓存别名，再用历史里存过的原始设备名拼显示名，都没有才回退地址。
+    fn mdns_display_name(&self, device: &Device) -> String {
+        if let Some(name) = self.cfg.alias_of(device) {
+            if !name.trim().is_empty() {
+                return format!("{} · {}", device.serial, name.trim());
+            }
+        }
+        if let Some(saved) = self.history_by_identity(device) {
+            let raw = saved.real_name();
+            if !raw.is_empty() && raw != device.serial {
+                return format!("{} · {}", device.serial, raw);
+            }
+        }
+        device.serial.clone()
+    }
+
     /// 把在线设备写进历史记录（同一台机器只留一条）。
     fn merge_history(&mut self) {
         let now = now_ms();
@@ -2729,14 +2750,9 @@ impl AdbTools {
                 });
                 ui.column().w(Sizing::Grow(1.0)).gap(1).children(|ui| {
                     // mDNS 是离线发现项，没有品牌型号、也没读手机侧自定义名；第一行默认
-                    // 显示 ip:port，本地缓存里有别名时跟在地址后面。
+                    // 显示 ip:port，本地缓存命中别名或历史原始名时跟在地址后面。
                     let title = if is_mdns {
-                        match self.cfg.alias_of(device) {
-                            Some(name) if !name.trim().is_empty() => {
-                                format!("{} · {}", device.serial, name.trim())
-                            }
-                            _ => device.serial.clone(),
-                        }
+                        self.mdns_display_name(device)
                     } else {
                         device.display_name()
                     };
