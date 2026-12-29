@@ -134,6 +134,7 @@
 | 高危确认 | `install` / `push` / `uninstall` / `pm clear` / 单独的 `rm` 重跑前弹确认框；`rm` 按参数边界判断，`/sdcard/rm-test` 不算 | `app::is_dangerous`、`app::dialogs` |
 | 掉线拒绝 | 重跑前确认设备还在线，否则直接提示先连上 | `app::rerun_task` |
 | 常用命令 | `Examples` 弹层 18 条（`assets/command_examples.json`，编译期 `include_str!`）：点命令直接执行、点行尾「填入」放进输入框；需要设备的条目在未选设备时置灰 | `app::examples_popup`、`app::run_example`、`app::command_examples` |
+| 手机快捷操作 | Examples 右侧 `Actions` 弹层 12 条（`assets/phone_actions.json`，与常用命令分开存放）：唤醒/熄灭屏幕、电源键、返回、主屏幕、最近任务、音量±、播放/暂停、静音、屏幕常亮（USB）/取消常亮。按钮显示中文名、tooltip 给完整命令；点名称直接在选中设备执行（复用 `run_example_on`，一律补 `-s`），「填入」放命令原文进输入框；未选设备时置灰 | `app::actions_popup`、`app::phone_actions`、`app::json_line_string` |
 | 示例规则 | 去掉开头 `adb`；`shell` 后的整段作为一个参数；只有需要设备的命令才补 `-s` | `app::example_args` |
 | JSON 反转义 | 示例里的 `sed -E 's/…/\\1/'` 要解成单个反斜杠，和 `jsonDecode` 一致 | `app::json_unescape` |
 
@@ -261,12 +262,12 @@
 
 ## 16. 自测覆盖
 
-`cargo test` 共 88 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
+`cargo test` 共 90 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
 | `adb.rs` | 56 | 失败判定（退出码、`error:` 前缀、正文里的 error 不算）、瞬时失败重试与超时、mDNS 行 TAB / 空白 / `(2)` 后缀解析、mDNS 条目 TCP 探活（本地监听端口算通、端口 1 与不可解析地址算不通）、`server-status` 字段解析（37.x 两字段、35 的构建号 + 转义路径 + exe 路径、带引号的值、老版本缺字段、`mdns_enabled: false`）、mDNS 失败归类（Bonjour 停/未装、`ADB_MDNS=0`、BONJOUR 后端过期、OPENSCREEN 不赖 Bonjour、超时、原文兜底）、`adb version` 三种写法、候选去重与来源合并、运行中 server 的 exe 进候选（排位、与随包合并不重复、没有 server 时不多出空行）、`netstat -ano` 取监听 PID（只认 LISTENING / 不串端口）、PATH 多 adb、server 端点环境变量、切 Wi-Fi 的解析（`ip addr` 里取 IPv4 并跳过 `inet6` 与回环、`getprop service.adb.tcp.port` 读端口含空值/报错/超范围、`adb connect` 输出判定把 `already connected` 算成功而 `failed/cannot/unable` 算失败）；另有 1 条 `#[ignore]` 的真机探测（顺带断言 server 的 exe 在候选里且带「运行中的 server」标签） |
-| `app.rs` | 13 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定 |
+| `app.rs` | 15 | `ip:port` 拆分只认真实地址、示例与 JSON 对齐、快捷操作与 JSON 对齐（中文名 + shell 命令）、快捷操作 keyevent 整段补 `-s`、JSON 反转义保留 sed 反斜杠、示例参数规则、双 transport 去重、单 transport 保留、无硬件号时同型号不合并、已连手机的 mDNS 行隐藏、扫描退避间隔、扫码提前放弃判定 |
 | `autocomplete.rs` | 4 | 数据集完整读取、待补类型判定、建议与填入、空输入无建议 |
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |
 | `update.rs` | 6 | Release 字段解析、版本比较、JSON 嵌套与转义、说明清洗成纯文本、体积格式化，另 1 条联网用例带 `#[ignore]` |

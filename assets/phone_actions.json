@@ -1,0 +1,49 @@
+[{
+        "name": "唤醒屏幕",
+        "args": "shell input keyevent 224"
+    },
+    {
+        "name": "熄灭屏幕",
+        "args": "shell input keyevent 223"
+    },
+    {
+        "name": "电源键（亮/灭切换）",
+        "args": "shell input keyevent 26"
+    },
+    {
+        "name": "返回",
+        "args": "shell input keyevent 4"
+    },
+    {
+        "name": "主屏幕",
+        "args": "shell input keyevent 3"
+    },
+    {
+        "name": "最近任务",
+        "args": "shell input keyevent 187"
+    },
+    {
+        "name": "音量＋",
+        "args": "shell input keyevent 24"
+    },
+    {
+        "name": "音量－",
+        "args": "shell input keyevent 25"
+    },
+    {
+        "name": "播放/暂停",
+        "args": "shell input keyevent 85"
+    },
+    {
+        "name": "静音切换",
+        "args": "shell input keyevent 164"
+    },
+    {
+        "name": "屏幕常亮（USB 充电时）",
+        "args": "shell svc power stayon usb"
+    },
+    {
+        "name": "取消屏幕常亮",
+        "args": "shell svc power stayon false"
+    }
+]

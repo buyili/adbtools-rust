@@ -225,6 +225,15 @@ struct Example {
     need_device: bool,
 }
 
+/// Actions 弹层里的一条手机快捷操作，对应 assets/phone_actions.json 的一项。
+/// 与常用命令分开存放；全部是设备操作，执行时一律补 `-s <serial>`，不需要 needDevice 字段。
+#[derive(Clone)]
+struct PhoneAction {
+    /// 按钮上显示的中文名，tooltip 才给完整命令。
+    name: String,
+    args: String,
+}
+
 /// Output 区滚动到哪一头。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutputJump {
@@ -3438,14 +3447,25 @@ impl AdbTools {
                     .justify_between()
                     .items_center()
                     .children(|ui| {
-                        let examples = ui
-                            .button("Examples")
-                            .ghost()
-                            .small()
-                            .tooltip("常用命令，点一条直接执行")
-                            .response();
-                        ui.popover(&examples).children(|ui| {
-                            self.examples_popup(ui);
+                        ui.row().gap(6).items_center().children(|ui| {
+                            let examples = ui
+                                .button("Examples")
+                                .ghost()
+                                .small()
+                                .tooltip("常用命令，点一条直接执行")
+                                .response();
+                            ui.popover(&examples).children(|ui| {
+                                self.examples_popup(ui);
+                            });
+                            let actions = ui
+                                .button("Actions")
+                                .ghost()
+                                .small()
+                                .tooltip("手机快捷操作：唤醒屏幕、返回、音量等，点一条直接执行")
+                                .response();
+                            ui.popover(&actions).children(|ui| {
+                                self.actions_popup(ui);
+                            });
                         });
                         ui.row().gap(6).items_center().children(|ui| {
                             if ui
@@ -3860,6 +3880,59 @@ impl AdbTools {
                                 .clicked()
                             {
                                 self.cmd = example.args.clone();
+                                self.focus_command = true;
+                                ui.close_popover();
+                            }
+                        });
+                }
+            });
+        });
+    }
+
+    /// Actions 弹层：手机快捷操作（assets/phone_actions.json，和常用命令分开存放）。
+    /// 按钮显示中文名，tooltip 给完整命令；点名称直接在选中设备上执行，行尾「填入」
+    /// 把命令原文放进输入框。全部需要设备，未选中时置灰。
+    fn actions_popup(&mut self, ui: &mut Ui<'_>) {
+        let has_device = self.selected.is_some();
+        ui.scroll().h(280).w(360).children(|ui| {
+            ui.column().w_fill().gap(1).children(|ui| {
+                for action in phone_actions() {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(4)
+                        .children(|ui| {
+                            let run = ui
+                                .button(action.name.clone())
+                                .link()
+                                .small()
+                                .disabled(!has_device)
+                                .tooltip(if has_device {
+                                    action.args.clone()
+                                } else {
+                                    format!("先选一台设备\n{}", action.args)
+                                });
+                            if run.clicked() {
+                                // 复用示例的执行链路：构造 need_device 的 Example，
+                                // 补 -s、带 Rerun，输出区那条照样能「填入 / 重跑」。
+                                self.run_example_on(
+                                    &Example {
+                                        args: action.args.clone(),
+                                        need_device: true,
+                                    },
+                                    None,
+                                );
+                                ui.close_popover();
+                            }
+                            if ui
+                                .button("填入")
+                                .ghost()
+                                .small()
+                                .tooltip("填入输入框，改完再跑")
+                                .clicked()
+                            {
+                                self.cmd = action.args.clone();
                                 self.focus_command = true;
                                 ui.close_popover();
                             }
@@ -5489,6 +5562,38 @@ fn command_examples() -> &'static Vec<Example> {
     })
 }
 
+/// 手机快捷操作（来自 assets/phone_actions.json）。和常用命令分开存放：这里全是操作
+/// 手机的命令，字段只有中文名 `name` 和命令 `args`（顺序固定 name → args），一律需要设备。
+/// 解析方式与 command_examples 一致：逐行找字段，不引 JSON 库。
+fn phone_actions() -> &'static Vec<PhoneAction> {
+    static ACTIONS: OnceLock<Vec<PhoneAction>> = OnceLock::new();
+    ACTIONS.get_or_init(|| {
+        let mut list = Vec::new();
+        let mut pending: Option<String> = None;
+        for line in include_str!("../assets/phone_actions.json").lines() {
+            let line = line.trim();
+            if let Some(name) = json_line_string(line, "\"name\"") {
+                pending = Some(name);
+            } else if let Some(args) = json_line_string(line, "\"args\"") {
+                if let Some(name) = pending.take() {
+                    list.push(PhoneAction { name, args });
+                }
+            }
+        }
+        list
+    })
+}
+
+/// 从单独一行的 `"key": "value"` 里取出反转义后的字符串值；不是这个字段或格式不对返回
+/// `None`。与 command_examples 的行解析约定一致：值里不出现转义引号。
+fn json_line_string(line: &str, key: &str) -> Option<String> {
+    let rest = line.strip_prefix(key)?.trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(json_unescape(&rest[..end]))
+}
+
 /// JSON 字符串的反转义。示例里有 `sed -E 's/.../\\1/'` 这种带反斜杠的，原版 jsonDecode
 /// 会解成单个 `\`，这边也得一样，否则 sed 替换出来的内容多一层反斜杠。
 fn json_unescape(raw: &str) -> String {
@@ -5751,6 +5856,35 @@ mod tests {
             list.iter().filter(|example| !example.need_device).count(),
             5,
             "version / devices / devices -l / mdns check / mdns services"
+        );
+    }
+
+    #[test]
+    fn phone_actions_match_the_json() {
+        let list = phone_actions();
+        assert_eq!(
+            list.len(),
+            12,
+            "快捷操作条数要和 assets/phone_actions.json 一致"
+        );
+        assert!(
+            list.iter()
+                .all(|action| !action.name.is_empty() && action.args.starts_with("shell ")),
+            "每条都要有中文名，且都是 shell 设备命令"
+        );
+        assert_eq!(list[0].name, "唤醒屏幕");
+        assert_eq!(list[0].args, "shell input keyevent 224");
+        assert_eq!(list[11].name, "取消屏幕常亮");
+        assert_eq!(list[11].args, "shell svc power stayon false");
+    }
+
+    #[test]
+    fn phone_action_args_target_the_device() {
+        // 快捷操作复用示例执行链路：keyevent 整段作为一个参数留给手机端，补 -s。
+        let wake = &phone_actions()[0];
+        assert_eq!(
+            example_args(&wake.args, Some("bb0c022c")),
+            vec!["-s", "bb0c022c", "shell", "input keyevent 224"]
         );
     }
 
