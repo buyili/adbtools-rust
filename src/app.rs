@@ -3043,6 +3043,20 @@ impl AdbTools {
         // 详见 docs/features.md「设备行右键菜单关闭限制」；顶部先挂一条说明，点完需手动关。
         if online {
             ui.context_menu(&response).children(|ui| {
+                // 快捷操作放最上面：最常用，单独成二级菜单，全是设备操作，以这一行设备为目标；
+                // 纯菜单项被选中时 cpui 会把 chosen 冒泡到整条菜单链，点完自动收起。
+                ui.submenu("手机快捷操作").children(|ui| {
+                    for action in phone_actions() {
+                        if ui
+                            .menu_item(action.name.clone())
+                            .tooltip(action.args.clone())
+                            .clicked()
+                        {
+                            self.run_phone_action(action, Some(&serial));
+                        }
+                    }
+                });
+                ui.menu_separator();
                 ui.text("常用命令 · 点填入选中本机，点完需手动关闭")
                     .text_sm()
                     .text_color(theme.muted_foreground);
@@ -3889,6 +3903,19 @@ impl AdbTools {
         });
     }
 
+    /// 在指定设备上执行一条手机快捷操作；`target_serial` 为 `None` 时沿用当前选中设备。
+    fn run_phone_action(&mut self, action: &PhoneAction, target_serial: Option<&str>) {
+        // 复用示例的执行链路：构造 need_device 的 Example，补 -s、带 Rerun，
+        // 输出区那条照样能「填入 / 重跑」。
+        self.run_example_on(
+            &Example {
+                args: action.args.clone(),
+                need_device: true,
+            },
+            target_serial,
+        );
+    }
+
     /// Actions 弹层：手机快捷操作（assets/phone_actions.json，和常用命令分开存放）。
     /// 按钮显示中文名，tooltip 给完整命令；点名称直接在选中设备上执行，行尾「填入」
     /// 把命令原文放进输入框。全部需要设备，未选中时置灰。
@@ -3914,15 +3941,7 @@ impl AdbTools {
                                     format!("先选一台设备\n{}", action.args)
                                 });
                             if run.clicked() {
-                                // 复用示例的执行链路：构造 need_device 的 Example，
-                                // 补 -s、带 Rerun，输出区那条照样能「填入 / 重跑」。
-                                self.run_example_on(
-                                    &Example {
-                                        args: action.args.clone(),
-                                        need_device: true,
-                                    },
-                                    None,
-                                );
+                                self.run_phone_action(action, None);
                                 ui.close_popover();
                             }
                             if ui

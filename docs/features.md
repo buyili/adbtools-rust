@@ -160,8 +160,8 @@
 | 启动 Brevent | `sh /data/data/me.piebridge.brevent/brevent.sh` | `adb::Adb::start_brevent` |
 | 更多菜单 | 设备行 `+` 弹出「重命名设备 / 启动 Shizuku / 启动 Brevent / 关闭 TCP/IP」 | `app::device_row` |
 | 行内顺序 | 无线设置（`TCP/IP`、`Wi-Fi`）→ `Scrcpy` → 断开 → 更多，和 Flutter 版一致 | `app::device_row` |
-| 设备行右键菜单 | 已连接设备行右键弹出常用命令（`assets/command_examples.json`）：需要设备的命令以这台行设备为目标，不依赖全局选中；不需要设备的全局命令照常列出。每条一条菜单项「执行」、右侧「填入」按钮把命令放进输入框并选中这台设备 | `app::device_row`、`app::run_example_on`、`app::command_examples` |
-| 右键菜单关闭限制（cpui 0.2.1） | **已知限制，暂不改动**：右键 `context_menu` 点完不会自动收起。框架只在「可点击的纯菜单项」被选中时置 `chosen` 并清掉菜单；行内普通 `button`（如「填入」）不置 `chosen`，`ui.close_popover()` 也只清顶部弹层、不碰右键菜单的状态（`menus` 表），且 cpui 对外没有关闭右键菜单的公开方法，`chosen` 结果在 `children` 回调里拿不到。`disabled` 的空菜单项不会被点击、也无法替代码触发关闭；要在不碰依赖源码的前提下自动关闭，只能把动作挂在纯菜单项上（执行 / 填入各拆一条），两种动作并存则需把 cpui 转本地路径依赖补关闭方法。当前保留一行两按钮布局，点击后菜单需手动再点空白处关闭 | `cpui::ui::popup`（`ContextMenu`）、`cpui::ui::menu`（`MenuOutcome`/`menu_row`） |
+| 设备行右键菜单 | 已连接设备行右键弹出常用命令（`assets/command_examples.json`）：需要设备的命令以这台行设备为目标，不依赖全局选中；不需要设备的全局命令照常列出。每条一条菜单项「执行」、右侧「填入」按钮把命令放进输入框并选中这台设备。菜单最上面是一级 `手机快捷操作` 二级菜单（`assets/phone_actions.json` 的 12 条，中文名 + tooltip 完整命令）：悬停或点击展开，点条目直接以这台设备执行，纯菜单项被选中后整条菜单链自动收起；分隔线下面才是常用命令列表 | `app::device_row`、`app::run_example_on`、`app::run_phone_action`、`app::command_examples`、`app::phone_actions` |
+| 右键菜单关闭限制（cpui 0.2.1） | **已知限制，暂不改动**：右键 `context_menu` 里「命令 + 填入」两按钮的行点完不会自动收起。框架只在「可点击的纯菜单项」被选中时置 `chosen` 并清掉菜单；行内普通 `button`（如「填入」）不置 `chosen`，`ui.close_popover()` 也只清顶部弹层、不碰右键菜单的状态（`menus` 表），且 cpui 对外没有关闭右键菜单的公开方法，`chosen` 结果在 `children` 回调里拿不到。`disabled` 的空菜单项不会被点击、也无法替代码触发关闭；要在不碰依赖源码的前提下自动关闭，只能把动作挂在纯菜单项上（执行 / 填入各拆一条），两种动作并存则需把 cpui 转本地路径依赖补关闭方法。当前保留一行两按钮布局，点击后菜单需手动再点空白处关闭；`手机快捷操作` 二级菜单里全是纯菜单项，`chosen` 会冒泡到链上，能正常自动收起 | `cpui::ui::popup`（`ContextMenu`）、`cpui::ui::menu`（`MenuOutcome`/`menu_row`、`Submenu`） |
 
 ## 9. 顶栏与对话框
 
