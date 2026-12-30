@@ -2967,7 +2967,23 @@ impl AdbTools {
         // 详见 docs/features.md「设备行右键菜单关闭限制」；顶部先挂一条说明，点完需手动关。
         if online {
             ui.context_menu(&response).children(|ui| {
-                // 快捷操作放最上面：最常用，单独成二级菜单，全是设备操作，以这一行设备为目标；
+                // 复制放最上面：纯文本搬运、零副作用，最常用也最安全。
+                // 条目按设备形态生成（见 copy_entries），取不到值的直接不出现。
+                // 全是纯菜单项，选中后 chosen 会冒泡到整条菜单链，点完自动收起，
+                // 不受下面「命令 + 填入」两按钮布局那个关闭限制影响。
+                ui.submenu("复制").children(|ui| {
+                    for entry in copy_entries(device) {
+                        if ui
+                            .menu_item(entry.label)
+                            .tooltip(entry.value.clone())
+                            .clicked()
+                        {
+                            ui.copy_text(&entry.value);
+                            self.notice(entry.toast, false);
+                        }
+                    }
+                });
+                // 快捷操作：最常用，单独成二级菜单，全是设备操作，以这一行设备为目标；
                 // 纯菜单项被选中时 cpui 会把 chosen 冒泡到整条菜单链，点完自动收起。
                 ui.submenu("手机快捷操作").children(|ui| {
                     for action in phone_actions() {
@@ -5593,6 +5609,65 @@ fn command_examples() -> &'static Vec<Example> {
     })
 }
 
+/// 右键菜单「复制」二级菜单里的一条：`label` 是菜单短名，`value` 是真正进剪贴板的内容，
+/// `toast` 是复制后的提示文案（`ip:port` 这种带符号的名字要单独写，拼接会连在一起）。
+struct CopyEntry {
+    label: &'static str,
+    toast: &'static str,
+    value: String,
+}
+
+/// 一台设备能复制的东西，按设备实际形态决定，取不到值的那条直接不出现（不留空条目让人
+/// 点了复制回一串空）。
+///
+/// 顺序按顺手程度排：设备名 → 地址（无线 `ip:port` / USB `序列号` 二选一，同一个 serial
+/// 不重复出两遍）→ 设备 ID → 设备型号。设备型号只在这台设备有自定义别名时才出，否则它
+/// 和设备名一模一样。
+fn copy_entries(device: &Device) -> Vec<CopyEntry> {
+    let mut entries = vec![CopyEntry {
+        label: "设备名",
+        toast: "已复制设备名",
+        value: device.display_name(),
+    }];
+
+    // 无线设备的 serial 本身就是 `ip:port`，原样复制；USB 设备复制串号。两边是同一个
+    // 字段，按形态只出其中一条，不重复。
+    if split_host_port(&device.serial).is_some() {
+        entries.push(CopyEntry {
+            label: "ip:port",
+            toast: "已复制 ip:port",
+            value: device.serial.clone(),
+        });
+    } else {
+        entries.push(CopyEntry {
+            label: "序列号",
+            toast: "已复制序列号",
+            value: device.serial.clone(),
+        });
+    }
+
+    if let Some(id) = device.hardware_id.as_deref().map(str::trim) {
+        if !id.is_empty() {
+            entries.push(CopyEntry {
+                label: "设备 ID",
+                toast: "已复制设备 ID",
+                value: id.to_string(),
+            });
+        }
+    }
+
+    let alias = device.custom_name.as_deref().map(str::trim);
+    if alias.is_some_and(|name| !name.is_empty()) {
+        entries.push(CopyEntry {
+            label: "设备型号",
+            toast: "已复制设备型号",
+            value: device.real_name(),
+        });
+    }
+
+    entries
+}
+
 /// 手机快捷操作（来自 assets/phone_actions.json）。和常用命令分开存放：这里全是操作
 /// 手机的命令，字段只有中文名 `name` 和命令 `args`（顺序固定 name → args），一律需要设备。
 /// 解析方式与 command_examples 一致：逐行找字段，不引 JSON 库。
@@ -5878,6 +5953,72 @@ mod tests {
             connected: true,
             ..Default::default()
         }
+    }
+
+    /// USB 设备 + 自定义别名：设备名取别名，序列号就是串号，另外还有设备 ID 和设备型号。
+    #[test]
+    fn copy_entries_usb_device_with_alias() {
+        let device = Device {
+            serial: "bb0c022c".to_string(),
+            hardware_id: Some("bb0c022c".to_string()),
+            brand: "Xiaomi".to_string(),
+            market_name: "12".to_string(),
+            custom_name: Some("测试机".to_string()),
+            ..Default::default()
+        };
+        let entries = copy_entries(&device);
+        let labels: Vec<&str> = entries.iter().map(|entry| entry.label).collect();
+        assert_eq!(labels, ["设备名", "序列号", "设备 ID", "设备型号"]);
+        assert_eq!(entries[0].value, "测试机");
+        assert_eq!(entries[1].value, "bb0c022c");
+        assert_eq!(entries[2].value, "bb0c022c");
+        // 设备型号给的是「品牌 · 型号」，补上别名之后仍能看出这是台什么机器。
+        assert_eq!(entries[3].value, "Xiaomi · 12");
+    }
+
+    /// 无线设备：复制 `ip:port` 而不是序列号，两者是同一个 serial，不能出两遍。
+    #[test]
+    fn copy_entries_wireless_device_uses_ip_port() {
+        let device = online_device("192.168.1.117:38007", "d76a415d", true);
+        let entries = copy_entries(&device);
+        let labels: Vec<&str> = entries.iter().map(|entry| entry.label).collect();
+        assert_eq!(labels, ["设备名", "ip:port", "设备 ID"]);
+        assert_eq!(entries[1].value, "192.168.1.117:38007");
+        assert_eq!(entries[2].value, "d76a415d");
+    }
+
+    /// 没有自定义别名时设备型号和设备名一模一样，不该多出重复的一条。
+    #[test]
+    fn copy_entries_skip_model_without_alias() {
+        let device = Device {
+            serial: "4898d106".to_string(),
+            brand: "Xiaomi".to_string(),
+            market_name: "12".to_string(),
+            ..Default::default()
+        };
+        let entries = copy_entries(&device);
+        let labels: Vec<&str> = entries.iter().map(|entry| entry.label).collect();
+        assert_eq!(labels, ["设备名", "序列号"]);
+        assert_eq!(entries[0].value, "Xiaomi · 12");
+    }
+
+    /// 读不到硬件号（`hardware_id` 为 None 或空串）时不出现设备 ID 条目。
+    #[test]
+    fn copy_entries_skip_empty_hardware_id() {
+        let mut device = online_device("bb0c022c", "bb0c022c", false);
+        device.hardware_id = None;
+        let labels: Vec<&str> = copy_entries(&device)
+            .iter()
+            .map(|entry| entry.label)
+            .collect();
+        assert_eq!(labels, ["设备名", "序列号"]);
+
+        device.hardware_id = Some("  ".to_string());
+        let labels: Vec<&str> = copy_entries(&device)
+            .iter()
+            .map(|entry| entry.label)
+            .collect();
+        assert_eq!(labels, ["设备名", "序列号"]);
     }
 
     /// USB 连接过的设备不落盘：第一次插线不该在历史里多出一条串号。
