@@ -6252,13 +6252,23 @@ mod tests {
         let list = command_examples();
         assert_eq!(
             list.len(),
-            18,
+            20,
             "示例条数要和 assets/command_examples.json 一致"
         );
         assert_eq!(list[0].args, "version");
         assert!(!list[0].need_device);
         assert_eq!(list[5].args, "shell wm size");
         assert!(list[5].need_device);
+        assert_eq!(
+            list[8].args,
+            "shell settings get global adb_allowed_connection_time"
+        );
+        assert!(list[8].need_device);
+        assert_eq!(
+            list[9].args,
+            "shell settings put global adb_allowed_connection_time 0"
+        );
+        assert!(list[9].need_device);
         assert_eq!(
             list.iter().filter(|example| !example.need_device).count(),
             5,

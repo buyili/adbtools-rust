@@ -31,6 +31,14 @@
         "needDevice": true
     },
     {
+        "args": "shell settings get global adb_allowed_connection_time",
+        "needDevice": true
+    },
+    {
+        "args": "shell settings put global adb_allowed_connection_time 0",
+        "needDevice": true
+    },
+    {
         "args": "shell ip addr show wlan0",
         "needDevice": true
     },

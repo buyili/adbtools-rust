@@ -134,7 +134,7 @@
 | 重跑门控 | 命令还在跑、或任务不是从命令框来的，两个按钮置灰并说明原因 | `app::task_view` |
 | 高危确认 | `install` / `push` / `uninstall` / `pm clear` / 单独的 `rm` 重跑前弹确认框；`rm` 按参数边界判断，`/sdcard/rm-test` 不算 | `app::is_dangerous`、`app::dialogs` |
 | 掉线拒绝 | 重跑前确认设备还在线，否则直接提示先连上 | `app::rerun_task` |
-| 常用命令 | `Examples` 弹层 18 条（`assets/command_examples.json`，编译期 `include_str!`）：点命令直接执行、点行尾「填入」放进输入框；需要设备的条目在未选设备时置灰 | `app::examples_popup`、`app::run_example`、`app::command_examples` |
+| 常用命令 | `Examples` 弹层 20 条（`assets/command_examples.json`，编译期 `include_str!`）：点命令直接执行、点行尾「填入」放进输入框；需要设备的条目在未选设备时置灰 | `app::examples_popup`、`app::run_example`、`app::command_examples` |
 | 手机快捷操作 | Examples 右侧 `Actions` 弹层 12 条（`assets/phone_actions.json`，与常用命令分开存放）：唤醒/熄灭屏幕、电源键、返回、主屏幕、最近任务、音量±、播放/暂停、静音、屏幕常亮（USB）/取消常亮。按钮显示中文名、tooltip 给完整命令；点名称直接在选中设备执行（复用 `run_example_on`，一律补 `-s`），「填入」放命令原文进输入框；未选设备时置灰 | `app::actions_popup`、`app::phone_actions`、`app::json_line_string` |
 | 示例规则 | 去掉开头 `adb`；`shell` 后的整段作为一个参数；只有需要设备的命令才补 `-s` | `app::example_args` |
 | JSON 反转义 | 示例里的 `sed -E 's/…/\\1/'` 要解成单个反斜杠，和 `jsonDecode` 一致 | `app::json_unescape` |
