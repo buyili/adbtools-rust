@@ -7,15 +7,13 @@ ADB Tools（Rust + CPUI 版）的版本变更记录，按时间倒序排列，�
 - 「未发布」区与后续新增条目固定使用这套小节名；历史已发布版本不回填。
 - 最新 tag 之后的改动先进「未发布」，发版时并入对应版本小节。
 
-## 未发布
-
-### 改进
-- 历史设备的 Wi-Fi 地址在 USB 连接时不再消失：同一台手机插着 USB（或正以 mDNS 名称连着）时，`Previously connected` 里这条 `ip:port` 照旧列出，副标题标注「已连接（USB）」/「已连接（无线）」，点 `Connect` 可切到无线；只有同机已经有 `ip:port` 在线时才隐藏，避免和 `Devices` 里那行完全重复。`Connect` 的悬停提示按连接方式说明（`USB 已连接，点此走 Wi-Fi 连接该地址` / `同机已通过无线调试连着，点此改连这个固定地址`）。
-
-## 未发布
+## v1.5.0 · 2026-12-30
 
 ### 新增
 - 常用命令 Examples 新增两条无线调试授权时限相关命令：`shell settings get global adb_allowed_connection_time` 查看当前值，`shell settings put global adb_allowed_connection_time 0` 置 0（不限时），免得闲置一段时间后授权失效要重新配对；都需要选设备，未选时同其它 `shell …` 条目一样置灰。
+
+### 修复
+- 历史设备的 Wi-Fi 地址在 USB 连接时不再消失：同一台手机插着 USB（或正以 mDNS 名称连着）时，`Previously connected` 里这条 `ip:port` 照旧列出，副标题标注「已连接（USB）」/「已连接（无线）」，点 `Connect` 可切到无线；只有同机已经有 `ip:port` 在线时才隐藏，避免和 `Devices` 里那行完全重复。`Connect` 的悬停提示按连接方式说明（`USB 已连接，点此走 Wi-Fi 连接该地址` / `同机已通过无线调试连着，点此改连这个固定地址`）。
 
 ## v1.4.0 · 2026-12-30
 
