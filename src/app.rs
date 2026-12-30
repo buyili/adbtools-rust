@@ -1251,17 +1251,17 @@ impl AdbTools {
     }
 
     fn history_view(&self) -> Vec<Device> {
-        let mut list: Vec<Device> = self
-            .cfg
-            .history
+        visible_history(&self.cfg.history, &self.connected)
+    }
+
+    /// 历史行对应的在线 transport（USB 或 mDNS 形式）：用来在行内标注当前是怎么连着的。
+    ///
+    /// 同机以 `ip:port` 在线时那条历史行已被 [`visible_history`] 隐藏，所以这里命中的
+    /// 只可能是 USB 串号或 mDNS 服务名。
+    fn history_link<'a>(&'a self, saved: &Device) -> Option<&'a Device> {
+        self.connected
             .iter()
-            .filter(|saved| !self.connected.iter().any(|device| device.is_same(saved)))
-            // 兜底：历史只列网络地址，USB 串号之类的脏条目不上屏。
-            .filter(|saved| is_network_serial(&saved.serial))
-            .cloned()
-            .collect();
-        list.sort_by_key(|device| -device.last_seen);
-        list
+            .find(|device| device.connected && device.is_same(saved))
     }
 
     fn mdns_view(&self) -> Vec<Device> {
@@ -2754,6 +2754,21 @@ impl AdbTools {
         // mDNS 条目的探活结论：只有「探过且没通」才标。还没探完（查不到）不标，
         // 免得刚刷新那一瞬整列闪一下警告。
         let mdns_dead = is_mdns && self.mdns_alive.get(&device.serial) == Some(&false);
+        // 历史行对应的在线 transport：同机以 USB 或 mDNS 形式在线时这条地址仍列着，
+        // 副标题后面标出当前是怎么连着的（同机 `ip:port` 在线时这条已被过滤掉）。
+        let history_linked = is_history && self.history_link(device).is_some();
+        let history_link_wireless = history_linked
+            && self
+                .history_link(device)
+                .map(|link| adb::is_mdns_service_serial(&link.serial))
+                .unwrap_or(false);
+        let history_note = if !history_linked {
+            None
+        } else if history_link_wireless {
+            Some("已连接（无线）")
+        } else {
+            Some("已连接（USB）")
+        };
         // 只有在线设备能选中：历史记录和 mDNS 只是地址，选中了也没有可执行的操作。
         let selectable = online;
         // 行内按钮被点过就记一笔，避免「点 Scrcpy 顺手把选中取消了」。
@@ -2818,6 +2833,11 @@ impl AdbTools {
                             .truncate();
                         if mdns_linked {
                             ui.text("已连接").text_sm().text_color(theme.accent);
+                        }
+                        // 历史行：同机以 USB / mDNS 形式在线时标注连接方式，
+                        // 免得以为这条没连上、又或者以为它和 Devices 里那行没关系。
+                        if let Some(note) = history_note {
+                            ui.text(note).text_sm().text_color(theme.accent);
                         }
                         if mdns_dead {
                             ui.icon(IconName::Warning).text_color(theme.warning);
@@ -2936,7 +2956,18 @@ impl AdbTools {
                                 self.fill_pending = Some((host, port));
                             }
                         }
-                        if ui.button("Connect").outline().small().clicked() {
+                        // 行内 Connect 照常保留：USB 在着也能直接 `adb connect ip:port`
+                        // 切到无线（同机 mDNS 在线时则换成固定地址），成功后 Devices
+                        // 那边收敛成 `ip:port` 一条，这条随之自动隐藏。
+                        let connect_button = ui.button("Connect").outline().small();
+                        let connect_button = if history_link_wireless {
+                            connect_button.tooltip("同机已通过无线调试连着，点此改连这个固定地址")
+                        } else if history_linked {
+                            connect_button.tooltip("USB 已连接，点此走 Wi-Fi 连接该地址")
+                        } else {
+                            connect_button
+                        };
+                        if connect_button.clicked() {
                             acted.set(true);
                             self.connect_host(&serial);
                         }
@@ -5217,6 +5248,28 @@ impl App for AdbTools {
     }
 }
 
+/// `history_view` 的实现，抽成自由函数方便单测。
+///
+/// 历史里只列 `ip:port` 条目；只有当同一台机器已经有一条**无线 `ip:port`** 在线
+/// transport 时才隐藏——那时 Devices 里那行和这条完全一样，再列一遍只是重复。
+/// 同机以 USB 串号或 mDNS 服务名在线时这条地址照旧列出来（用户要能在插着线的
+/// 时候看到它、一键 `Connect` 切无线），行内标注连接方式由 [`AdbTools::history_link`] 给。
+fn visible_history(history: &[Device], connected: &[Device]) -> Vec<Device> {
+    let mut list: Vec<Device> = history
+        .iter()
+        // 兜底：历史只列网络地址，USB 串号之类的脏条目不上屏。
+        .filter(|saved| is_network_serial(&saved.serial))
+        .filter(|saved| {
+            !connected.iter().any(|device| {
+                device.connected && is_network_serial(&device.serial) && device.is_same(saved)
+            })
+        })
+        .cloned()
+        .collect();
+    list.sort_by_key(|device| -device.last_seen);
+    list
+}
+
 /// `merge_history` 的实现，抽成自由函数方便单测。
 ///
 /// 历史只收网络设备（`ip:port`）：USB 连着的设备、mDNS 服务名都不落盘，USB 在线的
@@ -5955,6 +6008,17 @@ mod tests {
         }
     }
 
+    fn history_device(serial: &str, hardware_id: &str, last_seen: i64) -> Device {
+        Device {
+            serial: serial.to_string(),
+            hardware_id: Some(hardware_id.to_string()),
+            wifi: true,
+            last_seen,
+            origin: Origin::History,
+            ..Default::default()
+        }
+    }
+
     /// USB 设备 + 自定义别名：设备名取别名，序列号就是串号，另外还有设备 ID 和设备型号。
     #[test]
     fn copy_entries_usb_device_with_alias() {
@@ -6125,6 +6189,62 @@ mod tests {
         assert!(changed);
         assert_eq!(cfg.history.len(), 1);
         assert_eq!(cfg.history[0].serial, "192.168.1.122:38007");
+    }
+
+    /// 同一台手机插着 USB 时，它的 Wi-Fi 历史地址仍要列出来（可以一键切无线）。
+    #[test]
+    fn visible_history_keeps_address_when_same_phone_on_usb() {
+        let history = [history_device("192.168.1.122:5555", "bb0c022c", 111)];
+        let connected = [
+            online_device("bb0c022c", "bb0c022c", false),
+            // 别的机器插着 USB，不影响这条。
+            online_device("d76a415d", "d76a415d", false),
+        ];
+        let rows = visible_history(&history, &connected);
+        assert_eq!(rows.len(), 1, "USB 在线不该把历史行吃掉");
+        assert_eq!(rows[0].serial, "192.168.1.122:5555");
+        assert!(rows[0].wifi);
+        assert_eq!(rows[0].last_seen, 111);
+    }
+
+    /// 同一台手机以 mDNS 服务名连着时，历史里的固定地址同样保留（换端口/换地址的入口）。
+    #[test]
+    fn visible_history_keeps_address_when_same_phone_on_mdns() {
+        let history = [history_device("192.168.1.122:5555", "bb0c022c", 111)];
+        let connected = [online_device(
+            "adb-bb0c022c-Pj0nX2._adb-tls-connect._tcp",
+            "bb0c022c",
+            true,
+        )];
+        let rows = visible_history(&history, &connected);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].serial, "192.168.1.122:5555");
+    }
+
+    /// 同一台手机已经有 `ip:port` 在线时，这条历史和 Devices 里那行完全重复，隐藏。
+    #[test]
+    fn visible_history_hides_address_when_same_phone_on_wireless() {
+        let history = [
+            history_device("192.168.1.122:5555", "bb0c022c", 111),
+            history_device("192.168.1.118:5555", "d76a415d", 222),
+        ];
+        let connected = [online_device("192.168.1.122:38007", "bb0c022c", true)];
+        let rows = visible_history(&history, &connected);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].serial, "192.168.1.118:5555", "只隐藏同一个身份那条");
+    }
+
+    /// 历史里混进来的 USB 串号条目照样不上屏（老版本遗留）。
+    #[test]
+    fn visible_history_drops_non_network_rows() {
+        let history = [
+            history_device("bb0c022c", "bb0c022c", 111),
+            history_device("192.168.1.118:5555", "d76a415d", 222),
+        ];
+        let rows = visible_history(&history, &[]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].serial, "192.168.1.118:5555");
+        assert_eq!(rows[0].last_seen, 222, "按最近连接时间倒序");
     }
 
     #[test]
