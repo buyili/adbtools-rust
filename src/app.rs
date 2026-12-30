@@ -1230,85 +1230,7 @@ impl AdbTools {
 
     /// 把在线设备写进历史记录（同一台机器只留一条）。
     fn merge_history(&mut self) {
-        let now = now_ms();
-        let mut changed = false;
-        let online: Vec<Device> = self
-            .connected
-            .iter()
-            .filter(|device| device.connected && !adb::is_mdns_service_serial(&device.serial))
-            .cloned()
-            .collect();
-
-        for device in &online {
-            if let Some(index) = self
-                .cfg
-                .history
-                .iter()
-                .position(|saved| saved.is_same(device))
-            {
-                let saved = &mut self.cfg.history[index];
-                if saved.serial != device.serial
-                    || saved.hardware_id != device.hardware_id
-                    || saved.brand != device.brand
-                    || saved.market_name != device.market_name
-                    || saved.model != device.model
-                {
-                    changed = true;
-                }
-                saved.serial = device.serial.clone();
-                if device.hardware_id.is_some() {
-                    saved.hardware_id = device.hardware_id.clone();
-                }
-                saved.product = device.product.clone();
-                saved.model = device.model.clone();
-                saved.device = device.device.clone();
-                saved.brand = device.brand.clone();
-                saved.market_name = device.market_name.clone();
-                saved.custom_name = device.custom_name.clone();
-                saved.wifi = device.wifi;
-                saved.last_seen = now;
-                saved.connected = false;
-                saved.state = DevState::Offline;
-                saved.origin = Origin::History;
-            } else if device.wifi {
-                self.cfg.history.push(Device {
-                    connected: false,
-                    state: DevState::Offline,
-                    origin: Origin::History,
-                    last_seen: now,
-                    ..device.clone()
-                });
-                changed = true;
-            }
-        }
-
-        // 同一台机器留下最近的一条。
-        let mut seen: Vec<String> = Vec::new();
-        let mut deduped: Vec<Device> = Vec::with_capacity(self.cfg.history.len());
-        let mut history = self.cfg.history.clone();
-        history.sort_by_key(|device| -device.last_seen);
-        for device in history {
-            let key = device.identity_key().to_string();
-            if seen.contains(&key) {
-                changed = true;
-                continue;
-            }
-            seen.push(key);
-            deduped.push(device);
-        }
-        self.cfg.history = deduped;
-
-        // 设备上的自定义名字同步到本地缓存。
-        for device in &online {
-            if let Some(name) = device.custom_name.as_deref() {
-                if self.cfg.alias_of(device) != Some(name) {
-                    self.cfg.set_alias(device.identity_key(), Some(name));
-                    changed = true;
-                }
-            }
-        }
-
-        if changed {
+        if merge_history_into(&mut self.cfg, &self.connected) {
             store::save(&self.cfg);
         }
     }
@@ -1334,6 +1256,8 @@ impl AdbTools {
             .history
             .iter()
             .filter(|saved| !self.connected.iter().any(|device| device.is_same(saved)))
+            // 兜底：历史只列网络地址，USB 串号之类的脏条目不上屏。
+            .filter(|saved| is_network_serial(&saved.serial))
             .cloned()
             .collect();
         list.sort_by_key(|device| -device.last_seen);
@@ -5277,6 +5201,94 @@ impl App for AdbTools {
     }
 }
 
+/// `merge_history` 的实现，抽成自由函数方便单测。
+///
+/// 历史只收网络设备（`ip:port`）：USB 连着的设备、mDNS 服务名都不落盘，USB 在线的
+/// 同一台机器也不会去覆写已有的历史条目——serial / wifi / last_seen 一概不动，
+/// 免得插一下线就把某个 Wi-Fi 地址改写成串号、或者把这条顶到列表最前。
+fn merge_history_into(cfg: &mut Config, connected: &[Device]) -> bool {
+    let now = now_ms();
+    let mut changed = false;
+    let online: Vec<Device> = connected
+        .iter()
+        .filter(|device| device.connected && is_network_serial(&device.serial))
+        .cloned()
+        .collect();
+
+    for device in &online {
+        if let Some(index) = cfg.history.iter().position(|saved| saved.is_same(device)) {
+            let saved = &mut cfg.history[index];
+            if saved.serial != device.serial
+                || saved.hardware_id != device.hardware_id
+                || saved.brand != device.brand
+                || saved.market_name != device.market_name
+                || saved.model != device.model
+            {
+                changed = true;
+            }
+            saved.serial = device.serial.clone();
+            if device.hardware_id.is_some() {
+                saved.hardware_id = device.hardware_id.clone();
+            }
+            saved.product = device.product.clone();
+            saved.model = device.model.clone();
+            saved.device = device.device.clone();
+            saved.brand = device.brand.clone();
+            saved.market_name = device.market_name.clone();
+            saved.custom_name = device.custom_name.clone();
+            saved.wifi = true;
+            saved.last_seen = now;
+            saved.connected = false;
+            saved.state = DevState::Offline;
+            saved.origin = Origin::History;
+        } else {
+            cfg.history.push(Device {
+                connected: false,
+                state: DevState::Offline,
+                origin: Origin::History,
+                last_seen: now,
+                ..device.clone()
+            });
+            changed = true;
+        }
+    }
+
+    // 同一台机器留下最近的一条；顺手清掉老版本写进来的 USB 串号 / mDNS 条目。
+    let mut seen: Vec<String> = Vec::new();
+    let mut deduped: Vec<Device> = Vec::with_capacity(cfg.history.len());
+    let mut history = cfg.history.clone();
+    history.sort_by_key(|device| -device.last_seen);
+    for device in history {
+        if !is_network_serial(&device.serial) {
+            changed = true;
+            continue;
+        }
+        let key = device.identity_key().to_string();
+        if seen.contains(&key) {
+            changed = true;
+            continue;
+        }
+        seen.push(key);
+        deduped.push(device);
+    }
+    cfg.history = deduped;
+
+    // 设备上的自定义名字同步到本地缓存（USB 在线的设备也同步，在 USB 上改的名照样进缓存）。
+    for device in connected
+        .iter()
+        .filter(|device| device.connected && !adb::is_mdns_service_serial(&device.serial))
+    {
+        if let Some(name) = device.custom_name.as_deref() {
+            if cfg.alias_of(device) != Some(name) {
+                cfg.set_alias(device.identity_key(), Some(name));
+                changed = true;
+            }
+        }
+    }
+
+    changed
+}
+
 fn spawn_reader<R: std::io::Read + Send + 'static>(
     pipe: R,
     id: u64,
@@ -5650,22 +5662,6 @@ fn is_dangerous(cmd: &str) -> bool {
         || lower.split_whitespace().any(|word| word == "rm")
 }
 
-/// `ip:port` 拆成两段，给「填入顶部输入框」用。端口不是纯数字、或者没端口就不拆
-/// （USB 设备的 serial、`emulator-5554` 这种都落到这里，按钮也就不出现）。
-fn split_host_port(serial: &str) -> Option<(String, String)> {
-    let (host, port) = serial.rsplit_once(':')?;
-    if host.trim().is_empty() || port.is_empty() {
-        return None;
-    }
-    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    match port.parse::<u32>() {
-        Ok(number) if (1..=65535).contains(&number) => Some((host.to_string(), port.to_string())),
-        _ => None,
-    }
-}
-
 /// 切 Wi-Fi 后台线程收尾：把整段输出写进 Output 区任务，顺手带回 toast 要用的东西。
 ///
 /// 成功时 `address` 是 `ip:port`，失败时 `reason` 是「卡在哪一步」的一句话
@@ -5857,6 +5853,137 @@ mod tests {
         assert_eq!(split_host_port("192.168.1.117:70000"), None);
         assert_eq!(split_host_port("192.168.1.117:"), None);
         assert_eq!(split_host_port(":5555"), None);
+    }
+
+    /// 只有 `ip:port` 才算网络地址；USB 串号、模拟器串号、mDNS 服务名都不算，
+    /// 这些都不该进历史列表。
+    #[test]
+    fn is_network_serial_only_accepts_ip_port() {
+        assert!(is_network_serial("192.168.1.122:5555"));
+        assert!(is_network_serial("192.168.1.122:38007"));
+        assert!(!is_network_serial("bb0c022c"));
+        assert!(!is_network_serial("d76a415d"));
+        assert!(!is_network_serial("emulator-5554"));
+        assert!(!is_network_serial("adb-bb0c022c._adb-tcp._tcp"));
+        assert!(!is_network_serial("192.168.1.122:abc"));
+        assert!(!is_network_serial("192.168.1.122:0"));
+        assert!(!is_network_serial(":5555"));
+    }
+
+    fn online_device(serial: &str, hardware_id: &str, wifi: bool) -> Device {
+        Device {
+            serial: serial.to_string(),
+            hardware_id: Some(hardware_id.to_string()),
+            wifi,
+            connected: true,
+            ..Default::default()
+        }
+    }
+
+    /// USB 连接过的设备不落盘：第一次插线不该在历史里多出一条串号。
+    #[test]
+    fn merge_history_skips_usb_devices() {
+        let mut cfg = Config::default();
+        let changed = merge_history_into(&mut cfg, &[online_device("bb0c022c", "bb0c022c", false)]);
+        assert!(!changed);
+        assert!(cfg.history.is_empty(), "USB 设备不该写进历史");
+    }
+
+    /// 同一台手机的 Wi-Fi 历史地址不被 USB 串号覆写，也不被顶到列表最前。
+    #[test]
+    fn merge_history_keeps_address_when_same_phone_on_usb() {
+        let mut cfg = Config::default();
+        cfg.history.push(Device {
+            serial: "192.168.1.122:5555".to_string(),
+            hardware_id: Some("bb0c022c".to_string()),
+            wifi: true,
+            last_seen: 111,
+            origin: Origin::History,
+            ..Default::default()
+        });
+        let changed = merge_history_into(&mut cfg, &[online_device("bb0c022c", "bb0c022c", false)]);
+        assert!(!changed);
+        assert_eq!(cfg.history.len(), 1);
+        assert_eq!(cfg.history[0].serial, "192.168.1.122:5555");
+        assert!(cfg.history[0].wifi);
+        assert_eq!(
+            cfg.history[0].last_seen, 111,
+            "USB 插一下不算这个地址又被连过"
+        );
+    }
+
+    /// 老版本写进历史的 USB 串号条目，刷新一遍就被清掉。
+    #[test]
+    fn merge_history_drops_legacy_usb_rows() {
+        let mut cfg = Config::default();
+        cfg.history.push(Device {
+            serial: "d76a415d".to_string(),
+            hardware_id: Some("d76a415d".to_string()),
+            wifi: false,
+            last_seen: 5,
+            origin: Origin::History,
+            ..Default::default()
+        });
+        let changed = merge_history_into(&mut cfg, &[]);
+        assert!(changed);
+        assert!(cfg.history.is_empty(), "USB 串号条目要清掉");
+    }
+
+    /// 同机走 Wi-Fi 连上时照旧更新地址与时间。
+    #[test]
+    fn merge_history_updates_wifi_address() {
+        let mut cfg = Config::default();
+        cfg.history.push(Device {
+            serial: "192.168.1.122:5555".to_string(),
+            hardware_id: Some("bb0c022c".to_string()),
+            wifi: true,
+            last_seen: 111,
+            origin: Origin::History,
+            ..Default::default()
+        });
+        let changed = merge_history_into(
+            &mut cfg,
+            &[online_device("192.168.1.122:38007", "bb0c022c", true)],
+        );
+        assert!(changed);
+        assert_eq!(cfg.history.len(), 1);
+        assert_eq!(cfg.history[0].serial, "192.168.1.122:38007");
+        assert!(cfg.history[0].last_seen > 111);
+    }
+
+    /// 别名同步不受「只收网络设备」影响：USB 上改的设备名照样进缓存。
+    #[test]
+    fn merge_history_syncs_alias_from_usb_device() {
+        let mut cfg = Config::default();
+        let mut device = online_device("bb0c022c", "bb0c022c", false);
+        device.custom_name = Some("主力机".to_string());
+        let changed = merge_history_into(&mut cfg, &[device]);
+        assert!(changed);
+        assert!(cfg.history.is_empty());
+        assert_eq!(
+            cfg.aliases,
+            vec![("bb0c022c".to_string(), "主力机".to_string())]
+        );
+    }
+
+    /// 同一台机器两条历史（不同端口）时只留最近那条。
+    #[test]
+    fn merge_history_dedupes_by_identity() {
+        let mut cfg = Config::default();
+        for (serial, last_seen) in [("192.168.1.122:5555", 100), ("192.168.1.122:38007", 200)] {
+            cfg.history.push(Device {
+                serial: serial.to_string(),
+                hardware_id: Some("bb0c022c".to_string()),
+                wifi: true,
+                last_seen,
+                origin: Origin::History,
+                ..Default::default()
+            });
+        }
+        let changed = merge_history_into(&mut cfg, &[]);
+        assert!(changed);
+        assert_eq!(cfg.history.len(), 1);
+        assert_eq!(cfg.history[0].serial, "192.168.1.122:38007");
     }
 
     #[test]

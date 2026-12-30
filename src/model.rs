@@ -140,6 +140,28 @@ fn capitalize(value: &str) -> String {
     }
 }
 
+/// `ip:port` 拆成两段，给「填入顶部输入框」用。端口不是纯数字、或者没端口就不拆
+/// （USB 设备的 serial、`emulator-5554` 这种都落到这里，按钮也就不出现）。
+pub fn split_host_port(serial: &str) -> Option<(String, String)> {
+    let (host, port) = serial.rsplit_once(':')?;
+    if host.trim().is_empty() || port.is_empty() {
+        return None;
+    }
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match port.parse::<u32>() {
+        Ok(number) if (1..=65535).contains(&number) => Some((host.to_string(), port.to_string())),
+        _ => None,
+    }
+}
+
+/// 能不能进历史：只有 `ip:port` 这种网络地址才算。USB 串号（`bb0c022c`）、
+/// `emulator-5554` 和 mDNS 服务名（`adb-xxx._adb-tcp._tcp`）都不算。
+pub fn is_network_serial(serial: &str) -> bool {
+    split_host_port(serial).is_some()
+}
+
 /// 一条命令记录（右侧控制台的输出单元）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {

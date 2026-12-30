@@ -4,9 +4,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::model::{
-    now_ms, Config, DevState, Device, Origin, ScrcpyOptions, ThemeMode, DEVICES_INTERVAL_DEFAULT,
-    DEVICES_INTERVAL_MAX, DEVICES_INTERVAL_MIN, MDNS_INTERVAL_DEFAULT, MDNS_INTERVAL_MAX,
-    MDNS_INTERVAL_MIN,
+    is_network_serial, now_ms, Config, DevState, Device, Origin, ScrcpyOptions, ThemeMode,
+    DEVICES_INTERVAL_DEFAULT, DEVICES_INTERVAL_MAX, DEVICES_INTERVAL_MIN, MDNS_INTERVAL_DEFAULT,
+    MDNS_INTERVAL_MAX, MDNS_INTERVAL_MIN,
 };
 
 const FILE_NAME: &str = "settings.ini";
@@ -22,9 +22,24 @@ pub fn config_path() -> PathBuf {
 pub fn load() -> Config {
     let path = config_path();
     match fs::read_to_string(&path) {
-        Ok(text) => parse(&text),
+        Ok(text) => {
+            let config = parse(&text);
+            // 老版本把 USB 串号也写进过历史，读的时候会被丢掉；顺手把干净内容写回去，
+            // 免得脏条目一直留在文件里等下次别的改动才被清掉。
+            if count_device_lines(&text) > config.history.len() {
+                save(&config);
+            }
+            config
+        }
         Err(_) => Config::default(),
     }
+}
+
+/// 配置文本里 `device=` 的条数，用来判断读进来时有没有丢条目。
+fn count_device_lines(text: &str) -> usize {
+    text.lines()
+        .filter(|line| line.trim_end_matches('\r').starts_with("device="))
+        .count()
 }
 
 pub fn save(config: &Config) {
@@ -166,6 +181,11 @@ fn parse(text: &str) -> Config {
                 if fields.len() < 8 || fields[0].is_empty() {
                     continue;
                 }
+                // 历史只收网络地址：老版本把 USB 串号（`d76a415d` 这种）也写进来过，
+                // 读的时候直接丢掉，下次保存就顺手清干净了。
+                if !is_network_serial(&fields[0]) {
+                    continue;
+                }
                 config.history.push(Device {
                     serial: fields[0].clone(),
                     hardware_id: (!fields[1].is_empty()).then(|| fields[1].clone()),
@@ -175,7 +195,7 @@ fn parse(text: &str) -> Config {
                     brand: fields[5].clone(),
                     market_name: fields[6].clone(),
                     last_seen: fields[7].parse().unwrap_or_else(|_| now_ms()),
-                    wifi: fields[0].contains(':'),
+                    wifi: true,
                     connected: false,
                     state: DevState::Offline,
                     origin: Origin::History,
@@ -231,4 +251,71 @@ fn unescape(text: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 历史只收网络地址：USB 串号行（老版本写进去的）读的时候直接丢掉。
+    #[test]
+    fn parse_drops_usb_history_rows() {
+        let text = [
+            "device=192.168.1.122:5555\tbb0c022c\tmunch\t22021211RC\tmunch\tRedmi\tRedmi K40S\t1798609882780",
+            "device=d76a415d\td76a415d\tdipper\tMI 8\tdipper\tXiaomi\t\t1798609882780",
+        ]
+        .join("\n");
+        let config = parse(&text);
+        assert_eq!(config.history.len(), 1);
+        assert_eq!(config.history[0].serial, "192.168.1.122:5555");
+        assert!(config.history[0].wifi);
+        assert_eq!(
+            config.history[0].hardware_id.as_deref(),
+            Some("bb0c022c"),
+            "网络地址条目的硬件 ID 要保留，靠它和在线设备对上"
+        );
+    }
+
+    /// 读配置时条目被丢掉（USB 串号行）就靠这个行数差看出来，好把干净内容写回去。
+    #[test]
+    fn device_line_count_detects_dropped_rows() {
+        let text = [
+            "# adbtools-rust settings",
+            "device=192.168.1.122:5555\tbb0c022c\tmunch\t22021211RC\tmunch\tRedmi\tRedmi K40S\t1",
+            "device=d76a415d\td76a415d\tdipper\tMI 8\tdipper\tXiaomi\t\t2",
+            "alias=bb0c022c\t主力机",
+        ]
+        .join("\n");
+        assert_eq!(count_device_lines(&text), 2);
+        assert_eq!(parse(&text).history.len(), 1);
+        assert_eq!(count_device_lines(""), 0);
+    }
+
+    /// 写回去再读回来，历史条目不该丢字段。
+    #[test]
+    fn history_round_trips() {
+        let mut config = Config::default();
+        config.history.push(Device {
+            serial: "192.168.1.118:5555".to_string(),
+            hardware_id: Some("android_id:5db13f506b3d2d1b".to_string()),
+            product: "a53x".to_string(),
+            model: "SM-A536E".to_string(),
+            device: "a53x".to_string(),
+            brand: "Samsung".to_string(),
+            market_name: String::new(),
+            last_seen: 1798427516651,
+            wifi: true,
+            origin: Origin::History,
+            ..Default::default()
+        });
+        let text = serialize(&config);
+        let back = parse(&text);
+        assert_eq!(back.history.len(), 1);
+        assert_eq!(back.history[0].serial, "192.168.1.118:5555");
+        assert_eq!(
+            back.history[0].hardware_id.as_deref(),
+            Some("android_id:5db13f506b3d2d1b")
+        );
+        assert_eq!(back.history[0].last_seen, 1798427516651);
+    }
 }

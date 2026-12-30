@@ -53,6 +53,7 @@
 | 硬件身份 | 在线设备：`ro.serialno` > `ro.boot.serialno` > `android_id:<值>`；都没有时退化用 serial 比较。离线 mDNS 发现项不发 shell，从实例名 `adb-<id>[-随机后缀]` 提取 `adb-` 后第一段作为硬件 ID（先去 ` (2)` 重名序号），取不到则 None | `model::Device::{identity_key,is_same}`、`app::mdns_instance_id` |
 | 双 transport 去重 | 同一台手机可能同时以 mDNS 名字和 `ip:port` 各占一条；认出硬件号相同后丢掉 mDNS 那条（`ip:port` 能重连、能进历史）。硬件号读不到就不猜 | `app::dedupe_mdns_transports` |
 | mDNS 形式的 serial | `adb-xxxx._adb-tls-connect._tcp` 能直接当 `-s` 用，但不写进历史（每次重连都会变）；实例名带 ` (2)` 这类重名后缀时照样可用 | `adb::is_mdns_service_serial`、`adb::strip_dup_suffix` |
+| 历史只收网络地址 | 只有 `ip:port` 形式的 serial 才写历史：USB 串号（`bb0c022c`、`d76a415d`）、`emulator-*` 与 mDNS 服务名一律不落盘。同一台手机插 USB 时也不去改已有历史条目（serial / wifi / last_seen 都不动），读配置时顺带丢掉老版本写进去的 USB 串号行 | `model::is_network_serial`、`app::merge_history_into`、`store::parse` |
 | mDNS 已连判定 | `Local（mDNS）` 里只列「还没连上」的服务：主机相同或 mDNS 实例名相同就隐藏。实例名比较前两边都去掉 ` (2)` 重名后缀，避免同一台手机（旧端口残留 + 新端口）多列一行 | `app::mdns_already_connected`、`adb::strip_dup_suffix` |
 | mDNS 行副标题 | 第二行写「mDNS 自动发现 · <实例名>」，实例名原样取 `adb mdns services` 第一列（重名时带 ` (2)`），方便和 adb 输出对照、区分同名服务；实例名为空时只显示「mDNS 自动发现」 | `app::device_row` |
 | 在线计数 | 顶栏「N 台在线」按 `connected && state == Device` 统计 | `app::header` |
@@ -69,7 +70,7 @@
 | 关闭 TCP/IP | 设备行「更多」菜单里的「关闭 TCP/IP」，执行 `adb -s <serial> usb`：adbd 退回 USB 模式、`service.adb.tcp.port` 置 -1，5555 端口随之关闭。点了就跑不弹确认框；走 Wi-Fi 连着的设备会立刻掉线（adbd 重启、那条 transport 失效），插回 USB 才能继续用。成功弹右上角 toast「已关闭 TCP/IP，adbd 已退回 USB 模式」并立刻刷新列表，失败把输出首行写进 toast；命令框的 `usb` 简写和 `adb usb` 走同一个动作，重跑照样可用 | `app::run_usb`、`app::Msg::UsbDone`、`adb::Adb::usb` |
 | 切 Wi-Fi | `Wi-Fi` 按钮，顺序固定：`tcpip 5555`（20 秒超时，失败直接把 stderr 首行报出来收工）→ 成功后取 IP 与端口 → `adb connect ip:port`（最多 8 次 × 700ms，`already connected` 也算成功）。IP 取法按设备类型分：无线设备的 serial 本身就是 `ip:port`，IP 直接取 host，不再走已被 tcpip 重启掉的那条 transport；mDNS 设备从扫描结果里查地址；只有 USB 设备才轮询 `ip addr show wlan0`（回退 `ip -f inet addr show`，最多 5 次 × 500ms）。端口读 `getprop service.adb.tcp.port`，读不到回落 5555。成功弹右上角 toast 并立刻刷新设备列表，失败提示卡在哪一步 | `app::switch_to_wifi`、`app::Msg::WifiDone`、`adb::{tcpip,tcpip_port,ip_address,connect_succeeded}` |
 | 断开 | 红色断链按钮，`adb disconnect <serial>`；只对网络设备显示，历史 / mDNS 行不显示；掉线（offline）的无线设备仍保留，先断开再重连是常规操作 | `app::disconnect_device` |
-| 历史设备 | 连上过的设备落盘，列表里一行一个：`Connect` 重连、`↗` 把 IP 与端口填回顶部两个框（光标落 IP 末尾）、垃圾桶删除；标题下写明「历史记录只保存地址」 | `app::history_view`、`app::remove_history`、`app::split_host_port` |
+| 历史设备 | 只记网络设备：连上过的 `ip:port` 落盘，USB 连接过的设备不进历史（USB 在线时也不会覆写已有条目）。列表里一行一个：`Connect` 重连、`↗` 把 IP 与端口填回顶部两个框（光标落 IP 末尾）、垃圾桶删除；标题下写明「历史记录只保存地址」 | `app::history_view`、`app::merge_history_into`、`app::remove_history`、`model::split_host_port` |
 | mDNS 扫描 | `adb mdns services` 自动扫：正常间隔可在「设置」对话框里改（默认 30 秒，范围 10–300 秒，落盘 `mdns.intervalSecs`），可由标题行 / 设置页「自动扫描」开关（`mdns.autoRefresh`）关闭；连续失败两次退到 5 分钟一次，成功即复位；右上角按钮手动重扫，不受退避与开关限制；扫描期间按钮置灰、标题右侧显示「扫描中…」 | `app::scan_mdns`、`app::scan_interval`、`app::MDNS_INTERVAL_OPTIONS`、`adb::Adb::mdns` |
 | mDNS 刷新时间 | 标题右侧固定以「上次刷新时间」打头：成功 `14:05:32 · 发现 2 台`、失败 `14:05:32 · mDNS 不可用：…`、扫描中 `扫描中… · 上次 14:05:30`；旁边另挂当前间隔标签（如 `每 30 秒` / `每 1 分钟`）；时间在结果回包时记一次（成功失败都记），取本地时钟 `HH:MM:SS`（`kernel32!GetLocalTime`，不引时间库） | `app::mdns_refreshed_at`、`app::clock_hms`、`app::mdns_interval_label`、`app::left_pane` |
 | mDNS 解析 | 先按 TAB 切三列；切不出来退空白切分并跳过 `(2)` 序号。带 `(2)` 后缀的行常常正是新端口，不能整行丢 | `adb::parse_mdns_line` |
@@ -232,7 +233,7 @@
 | 键 | `theme`、`scrcpy.bitrate`、`scrcpy.turnScreenOff`、`scrcpy.showTouches`、`scrcpy.stayAwake`、`window.closeToTray`、`mdns.intervalSecs`、`update.autoCheck`、`update.lastCheck`、`tool.adb`、`tool.scrcpy`、`alias=`、`device=` | `store::serialize`、`store::parse` |
 | 转义 | `%` → `%25`、`\t` → `%09`、`\n` → `%0A`、`\r` → `%0D` | `store::{escape,unescape}` |
 | 原子写 | 先写 `.tmp` 再 `rename`，写崩不留坏配置 | `store::save` |
-| 历史记录 | `device=` 后 8 个 TAB 分隔字段：serial、硬件号、product、model、device、brand、marketname、last_seen；字段不足 8 个或 serial 为空就丢弃 | `store::parse` |
+| 历史记录 | `device=` 后 8 个 TAB 分隔字段：serial、硬件号、product、model、device、brand、marketname、last_seen；字段不足 8 个、serial 为空、或者 serial 不是 `ip:port`（USB 串号 / mDNS 服务名）就丢弃；丢掉过条目时 `store::load` 顺手把干净内容写回文件 | `store::parse`、`store::load`、`model::is_network_serial` |
 | 取值范围 | 读盘时码率钳到 1–512；读取失败一律回落到默认配置 | `store::parse`、`store::load` |
 | 默认值 | 主题 System、码率 8 Mbps、三个投屏开关全开、关闭到托盘开、自动检查更新开 | `model::Config::default` |
 
