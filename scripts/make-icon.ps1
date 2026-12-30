@@ -1,7 +1,9 @@
 # 从 assets/icon-source.png 生成图标变体：
-#   assets/icon.png        透明底、橙色图形（窗口图标、exe 资源）
+#   assets/icon.png        透明底、橙色图形（Release 窗口图标、exe 资源）
+#   assets/icon-debug.png  透明底、紫色图形（Debug 窗口图标）
 #   assets/icon-white.png  透明底、纯白图形（深色标题栏用）
-#   assets/app.ico         16/24/32/48/64/128/256 多尺寸
+#   assets/app.ico         16/24/32/48/64/128/256 多尺寸（Release）
+#   assets/app-debug.ico   16/24/32/48/64/128/256 多尺寸（Debug）
 # 源图是深色圆角底板 + 橙色图形，这里按亮度把底变透明、图形统一成一个颜色，确定性去底。
 # 纯 PowerShell + System.Drawing，不依赖编译器，也不需要额外的图像库。
 
@@ -121,6 +123,7 @@ $original.Dispose()
 
 foreach ($variant in @(
         @{ Name = 'icon.png'; R = 247; G = 76; B = 0 },
+        @{ Name = 'icon-debug.png'; R = 139; G = 92; B = 246 },
         @{ Name = 'icon-white.png'; R = 255; G = 255; B = 255 }
     )) {
     $flat = Convert-FlatColor $work $variant.R $variant.G $variant.B
@@ -135,35 +138,41 @@ foreach ($variant in @(
 }
 $work.Dispose()
 
-# 多尺寸 ICO，每个条目存 PNG（Windows Vista 起支持）
+# 多尺寸 ICO，每个条目存 PNG（Windows Vista 起支持）。
+# 每个 PNG 变体对应一枚 ICO：橙色 icon.png → app.ico（Release），紫色 icon-debug.png → app-debug.ico（Debug）。
 $sizes = 16, 24, 32, 48, 64, 128, 256
-$baseImage = New-Object System.Drawing.Bitmap((Join-Path $OutDir 'icon.png'))
-$blobs = @()
-foreach ($size in $sizes) {
-    $scaled = Get-ScaledBitmap $baseImage $size
-    $ms = New-Object System.IO.MemoryStream
-    $scaled.Save($ms, $PngFormat)
-    $blobs += , $ms.ToArray()
-    $ms.Dispose()
-    $scaled.Dispose()
-}
-$baseImage.Dispose()
 
-$icoPath = Join-Path $OutDir 'app.ico'
-$fs = [System.IO.File]::Create($icoPath)
-$bw = New-Object System.IO.BinaryWriter($fs)
-$bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
-$offset = 6 + 16 * $sizes.Count
-for ($i = 0; $i -lt $sizes.Count; $i++) {
-    $size = $sizes[$i]
-    $dim = if ($size -ge 256) { [byte]0 } else { [byte]$size }
-    $bw.Write($dim); $bw.Write($dim)
-    $bw.Write([byte]0); $bw.Write([byte]0)
-    $bw.Write([uint16]1); $bw.Write([uint16]32)
-    $bw.Write([uint32]$blobs[$i].Length)
-    $bw.Write([uint32]$offset)
-    $offset += $blobs[$i].Length
+function New-IcoFromPng([string]$PngPath, [string]$IcoPath) {
+    $baseImage = New-Object System.Drawing.Bitmap($PngPath)
+    $blobs = @()
+    foreach ($size in $sizes) {
+        $scaled = Get-ScaledBitmap $baseImage $size
+        $ms = New-Object System.IO.MemoryStream
+        $scaled.Save($ms, $PngFormat)
+        $blobs += , $ms.ToArray()
+        $ms.Dispose()
+        $scaled.Dispose()
+    }
+    $baseImage.Dispose()
+
+    $fs = [System.IO.File]::Create($IcoPath)
+    $bw = New-Object System.IO.BinaryWriter($fs)
+    $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
+    $offset = 6 + 16 * $sizes.Count
+    for ($i = 0; $i -lt $sizes.Count; $i++) {
+        $size = $sizes[$i]
+        $dim = if ($size -ge 256) { [byte]0 } else { [byte]$size }
+        $bw.Write($dim); $bw.Write($dim)
+        $bw.Write([byte]0); $bw.Write([byte]0)
+        $bw.Write([uint16]1); $bw.Write([uint16]32)
+        $bw.Write([uint32]$blobs[$i].Length)
+        $bw.Write([uint32]$offset)
+        $offset += $blobs[$i].Length
+    }
+    foreach ($blob in $blobs) { $bw.Write($blob) }
+    $bw.Flush(); $bw.Dispose(); $fs.Dispose()
+    "wrote $IcoPath ($((Get-Item $IcoPath).Length) bytes)"
 }
-foreach ($blob in $blobs) { $bw.Write($blob) }
-$bw.Flush(); $bw.Dispose(); $fs.Dispose()
-"wrote $icoPath ($((Get-Item $icoPath).Length) bytes)"
+
+New-IcoFromPng (Join-Path $OutDir 'icon.png') (Join-Path $OutDir 'app.ico')
+New-IcoFromPng (Join-Path $OutDir 'icon-debug.png') (Join-Path $OutDir 'app-debug.ico')

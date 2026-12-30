@@ -19,9 +19,14 @@ use std::path::PathBuf;
 use cpui::{Appearance, Bitmap, Options};
 
 /// 窗口图标：橙色齿轮（Rust 味儿）+ 镂空的 Android 机器人头，透明底 512×512。
+/// Debug 构建用紫色变体，两个版本同时开着时窗口左上角一眼可分；Release 仍是橙色。
 /// 图源和转换脚本见 `assets/`、`scripts/make-icon.ps1`。
 fn app_icon() -> Option<Bitmap> {
-    Bitmap::from_png(include_bytes!("../assets/icon.png")).ok()
+    #[cfg(debug_assertions)]
+    let bytes = include_bytes!("../assets/icon-debug.png");
+    #[cfg(not(debug_assertions))]
+    let bytes = include_bytes!("../assets/icon.png");
+    Bitmap::from_png(bytes).ok()
 }
 
 /// 原生标题栏不归 cpui 管，深色主题下单独告诉 DWM，否则深色界面配亮色标题栏。
