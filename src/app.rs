@@ -4517,6 +4517,7 @@ impl AdbTools {
         };
         let mut env_redetect = false;
         let mut env_switch: Option<String> = None;
+        let mut env_reveal: Option<String> = None;
         ui.dialog("env").title("环境").children(|ui| {
             let theme = ui.theme();
 
@@ -4561,11 +4562,25 @@ impl AdbTools {
                     }
                 }
             });
-            ui.text(adb_exe.clone())
-                .text_sm()
-                .mono()
-                .w_fill()
-                .selectable();
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text(adb_exe.clone())
+                    .text_sm()
+                    .mono()
+                    .w_fill()
+                    .selectable();
+                if Path::new(&adb_exe).is_file()
+                    && ui
+                        .button("")
+                        .ghost()
+                        .small()
+                        .icon(IconName::FolderOpen)
+                        .icon_only()
+                        .tooltip("在文件夹中打开")
+                        .clicked()
+                {
+                    env_reveal = Some(adb_exe.clone());
+                }
+            });
             if adb_exe.eq_ignore_ascii_case("adb") {
                 ui.text("PATH 里也没有 adb，设备相关功能不可用")
                     .text_sm()
@@ -4606,12 +4621,26 @@ impl AdbTools {
                 if let adb::ServerProbe::Running(status) = &report.server {
                     // server 自己报的 exe 路径：排查「换过 adb 但 server 还是老的」最直接。
                     if let Some(exe) = &status.executable {
-                        ui.text(format!("server 程序 {exe}"))
-                            .text_sm()
-                            .mono()
-                            .w_fill()
-                            .selectable()
-                            .text_color(theme.muted_foreground);
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text(format!("server 程序 {exe}"))
+                                .text_sm()
+                                .mono()
+                                .w_fill()
+                                .selectable()
+                                .text_color(theme.muted_foreground);
+                            if Path::new(exe).is_file()
+                                && ui
+                                    .button("")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .icon_only()
+                                    .tooltip("在文件夹中打开")
+                                    .clicked()
+                            {
+                                env_reveal = Some(exe.clone());
+                            }
+                        });
                     }
                     let backend = status.mdns_backend.as_deref().unwrap_or("未知");
                     let usb = status.usb_backend.as_deref().unwrap_or("未知");
@@ -4655,7 +4684,9 @@ impl AdbTools {
             match &report {
                 Some(report) => {
                     ui.scroll().w_fill().h(150).children(|ui| {
-                        ui.column().w_fill().gap(6).children(|ui| {
+                        // 右侧留出滚动条的位置：条悬停时最宽 10px + 两侧各 2px，
+                        // 不留的话每行末尾的文件夹按钮会被滚动条盖住点不到。
+                        ui.column().w_fill().gap(6).pr(14).children(|ui| {
                             // 「自动」：tool.adb 留空，按原来的查找顺序解析。
                             ui.row().w_fill().gap(8).children(|ui| {
                                 if ui.radio(&mut chosen, String::new(), "").changed() {
@@ -4687,7 +4718,7 @@ impl AdbTools {
                                 } else {
                                     theme.danger
                                 };
-                                ui.row().w_fill().gap(8).children(|ui| {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     if ui
                                         .radio(&mut chosen, key.clone(), "")
                                         .disabled(!ok)
@@ -4704,6 +4735,18 @@ impl AdbTools {
                                             .selectable();
                                         ui.text(detail.clone()).text_sm().text_color(color);
                                     });
+                                    if Path::new(&key).is_file()
+                                        && ui
+                                            .button("")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::FolderOpen)
+                                            .icon_only()
+                                            .tooltip("在文件夹中打开")
+                                            .clicked()
+                                    {
+                                        env_reveal = Some(key.clone());
+                                    }
                                 });
                             }
                         });
@@ -4726,11 +4769,25 @@ impl AdbTools {
                 .text_color(theme.muted_foreground);
             match &scrcpy_exe {
                 Some(exe) => {
-                    ui.text(exe.clone())
-                        .text_sm()
-                        .mono()
-                        .w_fill()
-                        .selectable();
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text(exe.clone())
+                            .text_sm()
+                            .mono()
+                            .w_fill()
+                            .selectable();
+                        if Path::new(exe).is_file()
+                            && ui
+                                .button("")
+                                .ghost()
+                                .small()
+                                .icon(IconName::FolderOpen)
+                                .icon_only()
+                                .tooltip("在文件夹中打开")
+                                .clicked()
+                        {
+                            env_reveal = Some(exe.clone());
+                        }
+                    });
                 }
                 None => {
                     ui.text("未找到，投屏不可用")
@@ -4759,6 +4816,11 @@ impl AdbTools {
         }
         if let Some(key) = env_switch {
             self.use_adb(&key);
+        }
+        if let Some(path) = env_reveal {
+            if let Err(err) = update::reveal(Path::new(&path)) {
+                self.notice(err, true);
+            }
         }
 
         // ———— 设置：mDNS 扫描间隔、关闭按钮行为 ————

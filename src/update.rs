@@ -503,13 +503,27 @@ pub fn open_url(url: &str) -> Result<(), String> {
         .map_err(|err| format!("打不开浏览器：{err}"))
 }
 
-/// 在资源管理器里定位到文件。
+/// 在资源管理器里定位到文件（About 里的安装包、环境对话框里的工具路径都走这里）。
 pub fn reveal(path: &Path) -> Result<(), String> {
-    Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.display()))
+    let mut command = Command::new("explorer.exe");
+    // explorer 自己解析命令行，不按 MSVC 的规则还原参数：按它认的 `/select,"<路径>"`
+    // 原样传进去，路径带空格（如 `Program Files`）时也能选中文件。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.raw_arg(select_arg(path));
+    }
+    #[cfg(not(windows))]
+    command.arg(select_arg(path));
+    command
         .spawn()
         .map(|_| ())
         .map_err(|err| format!("打不开资源管理器：{err}"))
+}
+
+/// 传给 explorer 的 `/select` 参数：路径单独包一层双引号，带空格也不会被拆开。
+fn select_arg(path: &Path) -> String {
+    format!("/select,\"{}\"", path.display())
 }
 
 /// `7.4 MB` 这种给人看的体积。
@@ -841,6 +855,19 @@ mod tests {
         assert_eq!(
             setup.sha256.as_deref(),
             Some("af6c26c813e18ff62d351e5c85f2c31a1533ec58d283e6c7cf62f14de6a0513f")
+        );
+    }
+
+    #[test]
+    fn reveal_arg_quotes_the_path() {
+        let plain = select_arg(Path::new(r"C:\tools\platform-tools\adb.exe"));
+        assert_eq!(plain, r#"/select,"C:\tools\platform-tools\adb.exe""#);
+        let spaced = select_arg(Path::new(
+            r"D:\Program Files\adbtools-rust\bin\tools\adb.exe",
+        ));
+        assert_eq!(
+            spaced,
+            r#"/select,"D:\Program Files\adbtools-rust\bin\tools\adb.exe""#
         );
     }
 
