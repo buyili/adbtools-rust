@@ -84,6 +84,10 @@ fn serialize(config: &Config) -> String {
         "update.autoCheck={}\n",
         config.check_updates as u8
     ));
+    out.push_str(&format!(
+        "update.autoInstall={}\n",
+        config.auto_install_update as u8
+    ));
     if config.update_check_ms > 0 {
         out.push_str(&format!("update.lastCheck={}\n", config.update_check_ms));
     }
@@ -154,6 +158,7 @@ fn parse(text: &str) -> Config {
             "scrcpy.keyboard" => config.scrcpy.keyboard = KeyboardMode::parse(value),
             "window.closeToTray" => config.close_to_tray = value.trim() == "1",
             "update.autoCheck" => config.check_updates = value.trim() == "1",
+            "update.autoInstall" => config.auto_install_update = value.trim() != "0",
             "update.lastCheck" => config.update_check_ms = value.trim().parse().unwrap_or(0),
             "mdns.intervalSecs" => {
                 config.mdns_interval_secs = value
@@ -294,6 +299,22 @@ mod tests {
         assert_eq!(count_device_lines(&text), 2);
         assert_eq!(parse(&text).history.len(), 1);
         assert_eq!(count_device_lines(""), 0);
+    }
+
+    /// `update.autoInstall` 默认开启；关掉再读回来保持不变；老配置缺这一行时按默认开启。
+    #[test]
+    fn auto_install_update_round_trips() {
+        let mut config = Config::default();
+        assert!(config.auto_install_update);
+        assert!(serialize(&config).contains("update.autoInstall=1\n"));
+
+        config.auto_install_update = false;
+        let text = serialize(&config);
+        assert!(text.contains("update.autoInstall=0\n"));
+        assert!(!parse(&text).auto_install_update);
+
+        // 老配置文件没有这一行：保持默认开启，和升级前行为一致。
+        assert!(parse("update.autoCheck=1\n").auto_install_update);
     }
 
     /// 写回去再读回来，历史条目不该丢字段。

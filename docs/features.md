@@ -181,7 +181,7 @@
 | 环境对话框 | 其余：scrcpy 路径可选中复制；四处路径（当前 adb、server 程序、候选 adb 每行、scrcpy）右侧各有一个文件夹图标按钮（ghost 小按钮 + tooltip「在文件夹中打开」），点了走 `update::reveal` 在资源管理器里选中该文件，只对存在的文件出按钮（裸名字 `adb`、已删除的 server exe 不出），点按钮不切单选项、不关框；候选滚动区右侧留 14px 给悬停时加宽的滚动条，免得按钮被盖住点不到；`Close` / `重新检测`（重解析工具 + 重探测，不关框） | `app::dialogs`（`env`）、`update::reveal` |
 | 设置对话框 | 顶栏齿轮「设置」入口，独立对话框，三节：① mDNS 扫描间隔下拉（10 秒 ~ 5 分钟）+「自动扫描」开关（`mdns.autoRefresh`），选择后写 `settings.ini` 并立即把下一次自动扫描按当前失败状态重排；提示「连败两次临时退避 5 分钟、手动刷新不受限」。② 在线设备刷新间隔下拉（5 秒 ~ 5 分钟）+「自动刷新」开关（`devices.autoRefresh`）。③ `关闭窗口` 一节：`点关闭按钮时隐藏到托盘` 开关（写 `window.closeToTray`，改了立刻生效），下面一行说明托盘左键唤回 / 右键退出 | `app::dialogs`（`settings`）、`app::MDNS_INTERVAL_OPTIONS` |
 | 右键菜单入口 | 图标随状态：已注册 = 勾，未注册 = 加号（中性色，没装不算故障）；点开管理对话框 | `app::shell_menu_chip` |
-| About | 版本 + 构建类型、单实例端口与当前 exe 路径（排查「文件进了哪个进程」）、更新区、功能列表 | `app::dialogs`（`about`） |
+| About | 版本 + 构建类型 + 运行形态（`setup 安装版` / `便携版`）、单实例端口与当前 exe 路径（排查「文件进了哪个进程」）、更新区、功能列表 | `app::dialogs`（`about`）、`edition::current` |
 | 主题切换 | 右栏 `Scrcpy Options` 标题行的 `System / Light / Dark` 分段控件，改了立刻落盘，原生标题栏跟着变 | `app::right_pane`、`app::apply_theme`、`main::titlebar::sync` |
 | 退出确认 | 顶栏最右只留电源图标（tooltip 写明「关闭窗口只是收进托盘」），点了弹确认框，说明「正在运行的 scrcpy 窗口会一起关闭」；托盘菜单里的「退出」同样走这个确认框 | `app::header`、`app::dialogs`（`exit`） |
 | toast | 普通提示绿色、错误红色，统一走 `notice` | `app::notice`、`app::ui` |
@@ -222,22 +222,24 @@
 | HTTP | 不引 HTTP 库，走系统自带 `curl.exe`（优先 `%SystemRoot%\System32\curl.exe`，没有才用 `PATH` 里的）；子进程 `CREATE_NO_WINDOW` | `update::{curl_exe,run,hide_console}` |
 | 下载 | 落到 `%TEMP%\adbtools-rust-update\`，每 250ms 回传已下载字节数画进度条；可取消（掐 curl、删半截文件）；会话号递增，旧线程回包一律丢弃 | `update::download`、`app::start_update_download`、`app::cancel_update_download` |
 | 校验 | `certutil -hashfile` 取 SHA256（按「哪一行是 64 位十六进制」识别，不依赖本地化提示），与 Release 资产自带的 `digest` 比对，通过才给「退出并安装」 | `update::sha256_of` |
-| 拉起安装 | `ShellExecuteW(..., "runas")` 弹 UAC：setup.exe 带 `requireAdministrator`，普通权限 `CreateProcess` 会拿到 740；用户点「否」返回错误、留在界面；成功才退出本进程（安装包要替换 exe） | `update::launch_installer`、`app::install_update` |
+| 拉起安装 | `ShellExecuteW(..., "runas")` 弹 UAC：setup.exe 带 `requireAdministrator`，普通权限 `CreateProcess` 会拿到 740；用户点「否」返回错误、留在界面；成功才退出本进程（安装包要替换 exe）。自动更新传 `/S /RESTART`，手动「退出并安装」不带参数走安装向导 | `update::launch_installer`、`update::SILENT_INSTALL_ARGS`、`app::install_update` |
+| 构建形态识别 | 读注册表安装目录（`HKLM\Software\adbtools-rust\InstallDir` → 卸载项 `InstallLocation` → `DisplayIcon` → `UninstallString`，固定 64 位视图）后与当前 exe 精确比对：必须正好是 `<安装目录>\bin\adbtools-rust.exe` 才算 `setup 安装版`（先 canonicalize，失败再归一化字符串忽略大小写比较）；读不到或对不上（含同机并存时跑的便携版）一律 `便携版`。进程内只算一次，不在 About 每帧起 `reg.exe` | `edition::{current,classify}`、`shell_menu::query_value` |
+| 自动下载安装 | 仅 `setup 安装版` 生效：`update.autoInstall` 默认开（About 可关）；检查到新版满足「有 setup 资产 + 本轮没为这个版本试过」就自动进入下载，校验通过后不等用户点，直接静默安装并退出本进程；`/RESTART` 装完由安装器以普通权限经 `explorer.exe` 重新拉起新版。UAC 被拒或下载失败：toast 报错、退回可手动重试的状态，本轮不再自动重试。便携版不显示勾选项，仍手动下载 setup 包更新 | `app::begin_auto_update`、`app::install_update`、`edition::should_auto_install`、`packaging/windows/installer.nsi`（`.onInstSuccess`） |
 | 资产筛选 | 只认文件名以 `-setup.exe` 结尾的资产（zip、`.sha256`、msi 都跳过）；绿色版 zip 不能自我覆盖，没有 setup.exe 时只给「Release 页面」 | `update::Release::setup`、`update::check` |
 | 自动检查 | 启动查一次，一天最多一次（`update.autoCheck=0` 关掉）；`update.lastCheck` 记时间；自动检查失败静默，手动检查失败才弹 toast | `app::tick`、`app::check_update` |
-| About 更新区 | 状态机：未查 / 检查中 / 已最新 / 有新版本（说明 + Release 页面 + 下载）/ 下载中（进度 + 取消）/ 已就绪（打开文件夹 + 退出并安装）/ 失败（重试） | `app::UpdateState`、`app::dialogs`（`about`） |
+| About 更新区 | 状态机：未查 / 检查中 / 已最新 / 有新版本（说明 + Release 页面 + 下载）/ 下载中（进度 + 取消；自动更新时文案不同）/ 已就绪（打开文件夹 + 退出并安装）/ 失败（重试）；底部「启动时自动检查更新」「自动下载并安装更新（仅 setup 安装版）」 | `app::UpdateState`、`app::dialogs`（`about`） |
 
 ## 13. 配置
 
 | 功能点 | 规则与实现要点 | 位置 |
 | --- | --- | --- |
 | 文件 | `%APPDATA%\adbtools-rust\settings.ini`，首次运行自动生成；纯文本可直接改 | `store::config_path` |
-| 键 | `theme`、`scrcpy.bitrate`、`scrcpy.turnScreenOff`、`scrcpy.showTouches`、`scrcpy.stayAwake`、`scrcpy.keyboard`、`window.closeToTray`、`mdns.intervalSecs`、`update.autoCheck`、`update.lastCheck`、`tool.adb`、`tool.scrcpy`、`alias=`、`device=` | `store::serialize`、`store::parse` |
+| 键 | `theme`、`scrcpy.bitrate`、`scrcpy.turnScreenOff`、`scrcpy.showTouches`、`scrcpy.stayAwake`、`scrcpy.keyboard`、`window.closeToTray`、`mdns.intervalSecs`、`update.autoCheck`、`update.autoInstall`、`update.lastCheck`、`tool.adb`、`tool.scrcpy`、`alias=`、`device=` | `store::serialize`、`store::parse` |
 | 转义 | `%` → `%25`、`\t` → `%09`、`\n` → `%0A`、`\r` → `%0D` | `store::{escape,unescape}` |
 | 原子写 | 先写 `.tmp` 再 `rename`，写崩不留坏配置 | `store::save` |
 | 历史记录 | `device=` 后 8 个 TAB 分隔字段：serial、硬件号、product、model、device、brand、marketname、last_seen；字段不足 8 个、serial 为空、或者 serial 不是 `ip:port`（USB 串号 / mDNS 服务名）就丢弃；丢掉过条目时 `store::load` 顺手把干净内容写回文件 | `store::parse`、`store::load`、`model::is_network_serial` |
 | 取值范围 | 读盘时码率钳到 1–512；读取失败一律回落到默认配置 | `store::parse`、`store::load` |
-| 默认值 | 主题 System、码率 8 Mbps、三个投屏开关全开、关闭到托盘开、自动检查更新开 | `model::Config::default` |
+| 默认值 | 主题 System、码率 8 Mbps、三个投屏开关全开、关闭到托盘开、自动检查更新开、自动下载安装更新开（缺省行按开读） | `model::Config::default` |
 
 ## 14. 工具查找与进程调用约定
 
@@ -265,7 +267,7 @@
 
 ## 16. 自测覆盖
 
-`cargo test` 共 115 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
+`cargo test` 共 123 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
@@ -274,6 +276,7 @@
 | `autocomplete.rs` | 4 | 数据集完整读取、待补类型判定、建议与填入、空输入无建议 |
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |
 | `update.rs` | 6 | Release 字段解析、版本比较、JSON 嵌套与转义、说明清洗成纯文本、体积格式化，另 1 条联网用例带 `#[ignore]` |
-| `shell_menu.rs` | 3 | Debug / Release 用不同 key、失效比较忽略大小写、`"<exe>" "%1"` 取出 exe |
+| `shell_menu.rs` | 4 | Debug / Release 用不同 key、失效比较忽略大小写、`"<exe>" "%1"` 取出 exe、`reg query` 输出里取 `REG_SZ` 值 |
+| `edition.rs` | 6 | `DisplayIcon` / `UninstallString` 推出安装目录、路径归一化比对（大小写/斜杠/`\\?\` 前缀）、同机并存时便携版判便携、canonicalize 分支、自动安装触发条件、形态文案 |
 | `scrcpy.rs` | 6 | 裸名字 `adb` 不导出、完整路径原样导出、`spawn` 真的把 `ADB` 写进子进程环境（起 `cmd /c echo %ADB%` 读回来）；默认键盘模式不写 `--keyboard`、uhid/aoa/disabled 各拼出 `--keyboard=<mode>` 且排在 `-b` 之前、命令框追加参数排在面板参数之后 |
-| `store.rs` | 4 | 丢 USB 历史行、行数差检出脏条目、历史字段回环、`scrcpy.keyboard` 四档回环与未知值回落 `sdk` |
+| `store.rs` | 5 | 丢 USB 历史行、行数差检出脏条目、历史字段回环、`scrcpy.keyboard` 四档回环与未知值回落 `sdk`、`update.autoInstall` 默认值与回环 |

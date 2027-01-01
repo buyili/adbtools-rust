@@ -417,19 +417,24 @@ pub fn sha256_of(path: &Path) -> Result<String, String> {
 
 // ------------------------------------------------------------------ 收尾动作
 
-/// 拉起 NSIS 安装向导。调用方随后要自己退出，否则安装程序替换不了 exe。
+/// 自动更新时静默安装用的参数：`/S` 不弹向导，`/RESTART` 装完自动重启新版。
+pub const SILENT_INSTALL_ARGS: &[&str] = &["/S", "/RESTART"];
+
+/// 拉起 NSIS 安装包。调用方随后要自己退出，否则安装程序替换不了 exe。
 ///
 /// 必须走 `ShellExecuteW` 的 `runas`：setup.exe 带 `requireAdministrator`，普通权限的
 /// 进程直接 `CreateProcess` 会拿到 740（ERROR_ELEVATION_REQUIRED），`Command::spawn`
 /// 一定失败——这个坑是实测出来的。`runas` 会弹 UAC，用户点了「否」就返回错误，
 /// 调用方照旧留在界面上，不该退出。
+///
+/// `args` 为空时拉起图形安装向导；自动更新传 [`SILENT_INSTALL_ARGS`] 静默安装并重启。
 #[cfg(windows)]
-pub fn launch_installer(path: &Path) -> Result<(), String> {
-    shell_execute(path, "runas")
+pub fn launch_installer(path: &Path, args: &[&str]) -> Result<(), String> {
+    shell_execute(path, "runas", args)
 }
 
 #[cfg(windows)]
-fn shell_execute(path: &Path, verb: &str) -> Result<(), String> {
+fn shell_execute(path: &Path, verb: &str, args: &[&str]) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -455,13 +460,14 @@ fn shell_execute(path: &Path, verb: &str) -> Result<(), String> {
     };
     let file = wide(path.as_os_str());
     let op = wide(OsStr::new(verb));
+    let params = (!args.is_empty()).then(|| wide(OsStr::new(&args.join(" "))));
     // SW_SHOWNORMAL = 1
     let code = unsafe {
         ShellExecuteW(
             0,
             op.as_ptr(),
             file.as_ptr(),
-            std::ptr::null(),
+            params.as_ref().map_or(std::ptr::null(), |line| line.as_ptr()),
             std::ptr::null(),
             1,
         )
@@ -478,7 +484,7 @@ fn shell_execute(path: &Path, verb: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn launch_installer(path: &Path) -> Result<(), String> {
+pub fn launch_installer(path: &Path, _args: &[&str]) -> Result<(), String> {
     let mut command = Command::new(path);
     if let Some(dir) = path.parent() {
         command.current_dir(dir);

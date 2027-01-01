@@ -14,6 +14,7 @@ use cpui::*;
 
 use crate::adb::{self, Adb, Out};
 use crate::autocomplete::{self, Suggestion};
+use crate::edition::{self, Edition};
 use crate::model::*;
 use crate::qr;
 use crate::scrcpy;
@@ -131,9 +132,11 @@ enum Msg {
         tag: u64,
         result: Result<(PathBuf, String), String>,
     },
-    /// 安装向导的启动结果。放在后台线程里做，是因为 UAC 弹窗期间 ShellExecute 会一直阻塞。
+    /// 安装包的启动结果。放在后台线程里做，是因为 UAC 弹窗期间 ShellExecute 会一直阻塞。
     UpdateLaunched {
         version: String,
+        /// 静默安装（自动更新）：成功文案和手动拉向导不同。
+        silent: bool,
         result: Result<(), String>,
     },
 }
@@ -158,10 +161,12 @@ enum UpdateState {
     /// 有新版本可用。
     Available(Box<update::Release>),
     /// 正在下安装包；带上 Release 是为了「取消」能原地退回 Available。
+    /// `auto` 为真表示这是自动更新触发的下载：下完校验通过后直接静默安装并重启。
     Downloading {
         release: Box<update::Release>,
         done: u64,
         total: u64,
+        auto: bool,
     },
     /// 安装包下载并校验完，等用户点安装。
     Ready {
@@ -366,6 +371,10 @@ pub struct AdbTools {
     dl_tag: u64,
     /// 正在下载时给后台线程留的取消开关。
     dl_cancel: Option<Arc<AtomicBool>>,
+    /// 本轮进程里已经为哪个版本自动下载安装过：UAC 被拒或失败后同一会话不再循环重试。
+    auto_tried_version: Option<String>,
+    /// 当前运行形态：setup 安装版还是便携版，启动时算一次。
+    edition: Edition,
 
     /// 「环境」对话框的检测结果；打开对话框或点「重新检测」才开始探测。
     env_report: Option<adb::EnvReport>,
@@ -457,6 +466,8 @@ impl AdbTools {
             update_manual: false,
             dl_tag: 0,
             dl_cancel: None,
+            auto_tried_version: None,
+            edition: edition::current(),
             env_report: None,
             env_probing: false,
             env_tag: 0,
@@ -492,13 +503,20 @@ impl AdbTools {
     }
 
     /// 后台下载安装包，过程中把已下载的字节数回传，画进度条。
-    fn start_update_download(&mut self, release: Box<update::Release>, asset: update::Asset) {
+    /// `auto` 为真表示自动更新：下完校验通过后不等用户点，直接静默安装并重启。
+    fn start_update_download(
+        &mut self,
+        release: Box<update::Release>,
+        asset: update::Asset,
+        auto: bool,
+    ) {
         let version = release.version.clone();
         let total = asset.size;
         self.update = UpdateState::Downloading {
             release,
             done: 0,
             total,
+            auto,
         };
         self.dl_tag += 1;
         let tag = self.dl_tag;
@@ -520,6 +538,31 @@ impl AdbTools {
         });
     }
 
+    /// 满足条件就直接开始自动下载安装。返回 `false` 表示本次不自动（便携版、
+    /// 开关关了、Release 没带 setup.exe，或本轮已经为这个版本试过一次）。
+    fn begin_auto_update(&mut self, release: &update::Release) -> bool {
+        let already_tried = self.auto_tried_version.as_deref() == Some(release.version.as_str());
+        let has_setup = release.setup.is_some();
+        if !edition::should_auto_install(
+            self.edition,
+            self.cfg.auto_install_update,
+            has_setup,
+            already_tried,
+        ) {
+            return false;
+        }
+        let Some(asset) = release.setup.clone() else {
+            return false;
+        };
+        self.auto_tried_version = Some(release.version.clone());
+        self.notice(
+            format!("发现新版本 v{}，正在自动下载安装包…", release.version),
+            false,
+        );
+        self.start_update_download(Box::new(release.clone()), asset, true);
+        true
+    }
+
     /// 放弃这次下载。curl 会被掐掉，界面退回「有新版本」，可以再点一次。
     fn cancel_update_download(&mut self) {
         // 编号一变，后台线程后面送回来的进度和结果就都不认了。
@@ -534,23 +577,37 @@ impl AdbTools {
         }
     }
 
-    /// 拉起安装向导，然后自己退出：NSIS 要替换 exe，文件不能被占着。
+    /// 拉起安装包，然后自己退出：NSIS 要替换 exe，文件不能被占着。
     ///
+    /// `silent` 为真走自动更新：`/S /RESTART` 静默安装，装完由安装包重新拉起新版。
     /// ShellExecute 会一直阻塞到 UAC 弹窗有了结果（用户点「是」或「否」），所以扔到
     /// 后台线程，界面照常刷新；结果回来再决定退出还是报错。
-    fn install_update(&mut self, path: &Path, version: &str) {
+    fn install_update(&mut self, path: &Path, version: &str, silent: bool) {
         let (path, version) = (path.to_path_buf(), version.to_string());
         let shown = version.clone();
         self.update = UpdateState::Ready {
             path: path.clone(),
             version,
         };
-        self.notice(format!("正在启动 v{shown} 安装向导…"), false);
+        self.notice(
+            if silent {
+                format!("正在自动安装 v{shown}（静默安装，可能弹出 UAC 提权框）…")
+            } else {
+                format!("正在启动 v{shown} 安装向导…")
+            },
+            false,
+        );
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
-            let result = update::launch_installer(&path);
+            let args: &[&str] = if silent {
+                update::SILENT_INSTALL_ARGS
+            } else {
+                &[]
+            };
+            let result = update::launch_installer(&path, args);
             let _ = tx.send(Msg::UpdateLaunched {
                 version: shown,
+                silent,
                 result,
             });
             if let Some(waker) = &waker {
@@ -1028,11 +1085,14 @@ impl AdbTools {
                     match result {
                         Ok(release) if update::is_newer(&release.version, VERSION) => {
                             let version = release.version.clone();
-                            self.update = UpdateState::Available(Box::new(release));
-                            self.notice(
-                                format!("发现新版本 v{version}，点顶栏或 About 更新"),
-                                false,
-                            );
+                            // setup 安装版且开关打开：直接自动下载并静默安装，不进 Available。
+                            if !self.begin_auto_update(&release) {
+                                self.update = UpdateState::Available(Box::new(release));
+                                self.notice(
+                                    format!("发现新版本 v{version}，点顶栏或 About 更新"),
+                                    false,
+                                );
+                            }
                         }
                         Ok(release) => {
                             self.update = UpdateState::Latest {
@@ -1063,10 +1123,23 @@ impl AdbTools {
                         continue;
                     }
                     self.dl_cancel = None;
+                    let auto = matches!(
+                        &self.update,
+                        UpdateState::Downloading { auto: true, .. }
+                    );
                     match result {
                         Ok((path, version)) => {
-                            self.notice(format!("v{version} 安装包已下载并校验通过"), false);
-                            self.update = UpdateState::Ready { path, version };
+                            if auto {
+                                // 自动更新：下完校验通过不等用户点，直接静默安装并重启。
+                                self.notice(
+                                    format!("v{version} 安装包已下载并校验通过，正在自动安装…"),
+                                    false,
+                                );
+                                self.install_update(&path, &version, true);
+                            } else {
+                                self.notice(format!("v{version} 安装包已下载并校验通过"), false);
+                                self.update = UpdateState::Ready { path, version };
+                            }
                         }
                         Err(err) => {
                             self.notice(format!("下载安装包失败：{err}"), true);
@@ -1074,9 +1147,16 @@ impl AdbTools {
                         }
                     }
                 }
-                Msg::UpdateLaunched { version, result } => match result {
+                Msg::UpdateLaunched { version, silent, result } => match result {
                     Ok(()) => {
-                        self.notice(format!("v{version} 安装向导已启动，本程序即将退出"), false);
+                        self.notice(
+                            if silent {
+                                format!("v{version} 正在静默安装，本程序即将退出并自动重启新版")
+                            } else {
+                                format!("v{version} 安装向导已启动，本程序即将退出")
+                            },
+                            false,
+                        );
                         self.quit_pending = true;
                     }
                     // UAC 被取消、安装包被删之类：留在界面上，让用户再点一次。
@@ -4932,8 +5012,12 @@ impl AdbTools {
         // 更新区：状态先克隆出来，闭包里就不借 self 了（同 qr_view / output_dialog）。
         let update_state = self.update.clone();
         let last_check = self.cfg.update_check_ms;
+        let edition_label = self.edition.label();
+        let is_setup = self.edition == Edition::Setup;
         let mut auto_check = self.cfg.check_updates;
         let mut auto_check_changed = false;
+        let mut auto_install = self.cfg.auto_install_update;
+        let mut auto_install_changed = false;
         let mut do_check = false;
         let mut do_download = false;
         let mut do_cancel = false;
@@ -4943,8 +5027,10 @@ impl AdbTools {
 
         ui.dialog("about").title("ADB Tools").children(|ui| {
             let theme = ui.theme();
-            ui.text(format!("版本 v{VERSION} · {BUILD_TAG} 构建"))
-                .font_medium();
+            ui.text(format!(
+                "版本 v{VERSION} · {BUILD_TAG} 构建 · {edition_label}"
+            ))
+            .font_medium();
             // 排查「右键菜单打开的文件到底进了哪个进程」时，端口和 exe 路径比版本号有用。
             let exe = std::env::current_exe()
                 .map(|path| path.display().to_string())
@@ -4990,13 +5076,14 @@ impl AdbTools {
                                 .text_sm()
                                 .text_color(theme.accent);
                         }
-                        UpdateState::Downloading { done, total, .. } => {
+                        UpdateState::Downloading { done, total, auto, .. } => {
                             let percent = if *total > 0 {
                                 (*done as f64 / *total as f64 * 100.0).round() as u32
                             } else {
                                 0
                             };
-                            ui.text(format!("下载中 {percent}%"))
+                            let label = if *auto { "自动更新中" } else { "下载中" };
+                            ui.text(format!("{label} {percent}%"))
                                 .text_sm()
                                 .text_color(theme.muted_foreground);
                         }
@@ -5064,13 +5151,19 @@ impl AdbTools {
                             }
                         });
                 }
-                UpdateState::Downloading { done, total, .. } => {
+                UpdateState::Downloading { done, total, auto, .. } => {
                     let fraction = if *total > 0 {
                         *done as f64 / *total as f64
                     } else {
                         0.0
                     };
                     ui.progress(fraction).w_fill();
+                    if *auto {
+                        ui.text("自动更新：下载并校验完成后会静默安装并重启新版（会弹一次 UAC 提权框）")
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .w_fill();
+                    }
                     ui.row()
                         .w_fill()
                         .justify_between()
@@ -5125,6 +5218,21 @@ impl AdbTools {
             {
                 auto_check_changed = true;
             }
+            if is_setup {
+                if ui
+                    .checkbox(
+                        &mut auto_install,
+                        "自动下载并安装更新（静默安装，会弹一次 UAC）",
+                    )
+                    .changed()
+                {
+                    auto_install_changed = true;
+                }
+            } else {
+                ui.text("便携版不支持自动安装，有新版本时仍可下载 setup 安装包手动更新")
+                    .text_sm()
+                    .text_color(theme.muted_foreground);
+            }
             let last = if last_check > 0 {
                 format!("上次检查：{}", last_seen_text(last_check))
             } else {
@@ -5162,6 +5270,17 @@ impl AdbTools {
             self.cfg.check_updates = auto_check;
             store::save(&self.cfg);
         }
+        if auto_install_changed {
+            self.cfg.auto_install_update = auto_install;
+            store::save(&self.cfg);
+            // 刚打开开关时已经有待安装的新版本：立刻开始自动下载安装。
+            if auto_install {
+                if let UpdateState::Available(release) = &self.update {
+                    let release = (**release).clone();
+                    self.begin_auto_update(&release);
+                }
+            }
+        }
         if do_check {
             self.check_update(true);
         }
@@ -5174,7 +5293,7 @@ impl AdbTools {
                 _ => None,
             };
             if let Some((release, asset)) = pending {
-                self.start_update_download(release, asset);
+                self.start_update_download(release, asset, false);
             }
         }
         if do_cancel {
@@ -5204,7 +5323,7 @@ impl AdbTools {
         }
         if do_install {
             if let UpdateState::Ready { path, version } = self.update.clone() {
-                self.install_update(&path, &version);
+                self.install_update(&path, &version, false);
             }
         }
 

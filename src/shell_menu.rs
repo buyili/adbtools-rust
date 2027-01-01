@@ -181,9 +181,27 @@ fn read_default(key: &str) -> Option<String> {
     if code != 0 {
         return None;
     }
-    // 输出形如：
-    //   HKEY_CURRENT_USER\...\command
-    //       (默认)    REG_SZ    "C:\path\app.exe" "%1"
+    value_from_query(&output)
+}
+
+/// 读一个命名值（REG_SZ），固定查 64 位视图：安装包按 64 位视图写 HKLM，
+/// 这样 32 位进程也能读到同一份。键或值不存在返回 `None`。
+///
+/// 安装形态识别（`edition.rs`）读安装目录也走这里。
+pub(crate) fn query_value(key: &str, name: &str) -> Option<String> {
+    let (code, output) = run_reg(&["query", key, "/v", name, "/reg:64"]);
+    if code != 0 {
+        return None;
+    }
+    value_from_query(&output)
+}
+
+/// 从 `reg query` 的输出里取 `REG_SZ` 那一行冒号后的值。
+///
+/// 输出形如：
+///   HKEY_CURRENT_USER\...\command
+///       (默认)    REG_SZ    "C:\path\app.exe" "%1"
+fn value_from_query(output: &str) -> Option<String> {
     for line in output.lines() {
         if let Some(index) = line.find("REG_SZ") {
             let value = line[index + "REG_SZ".len()..].trim();
@@ -318,6 +336,17 @@ mod tests {
         // 设置界面展示用的就是注册表里的文案。
         assert_eq!(state.label(), Some("使用 ADBTools 打开"));
         assert_eq!(State::Missing.label(), None);
+    }
+
+    #[test]
+    fn query_output_reads_reg_sz_value() {
+        let output = "\r\nHKEY_LOCAL_MACHINE\\Software\\adbtools-rust\r\n    InstallDir    REG_SZ    D:\\Program Files\\adbtools-rust\r\n\r\n";
+        assert_eq!(
+            value_from_query(output).as_deref(),
+            Some(r"D:\Program Files\adbtools-rust")
+        );
+        assert_eq!(value_from_query("    Value    REG_SZ    \r\n"), None);
+        assert_eq!(value_from_query("no value here"), None);
     }
 
     #[test]

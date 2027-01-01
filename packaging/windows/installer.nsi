@@ -23,6 +23,9 @@
 ; 升级时是否替换 tools\（adb / scrcpy）：组件页「保留现有的 adb / scrcpy」勾上就不动它，
 ;   选择记在 HKLM\Software\adbtools-rust 的 KeepTools，下次升级沿用；静默安装用
 ;   /KEEPTOOLS 强制保留、/REPLACETOOLS 强制替换（都不给就按上次的选择）。
+; 自动更新（程序内 setup 安装版）：setup.exe /S /RESTART
+;   /RESTART：安装成功后以普通用户权限重新启动新版 adbtools-rust.exe（交给 explorer.exe 代启，
+;   避免从提权安装器直接拉起管理员窗口）。手动向导不带这个开关，仍由完成页勾选是否运行。
 ; 静默卸载：uninstall.exe /S。
 
 Unicode true
@@ -35,6 +38,7 @@ Unicode true
 
 ; 运行时开关（由 .onInit 解析，见下）
 Var AddPath
+Var Restart
 
 ;--------------------------------------------------------------
 ; 编译期定义（本地直接 makensis 时给出可用的默认值）
@@ -395,6 +399,13 @@ Function .onInit
     !insertmacro SelectSection ${SEC_PATH}
   ${EndIf}
 
+  ; /RESTART：程序内自动更新用，装完以普通权限重新拉起新版程序。
+  StrCpy $Restart 0
+  ${GetOptions} $CMDLINE "/RESTART" $0
+  ${IfNot} ${Errors}
+    StrCpy $Restart 1
+  ${EndIf}
+
   ; 升级时沿用上次的安装目录（/D 参数会覆盖这里）
   ReadRegStr $0 HKLM "Software\${APPID}" "InstallDir"
   ${If} $0 != ""
@@ -422,6 +433,18 @@ Function .onInit
   ; 组件页里 section 文字为空就不显示。SEC_MAIN 里还有一次 FileExists 兜底。
   ${IfNot} ${FileExists} "$INSTDIR\bin\tools\platform-tools\adb.exe"
     SectionSetText ${SEC_KEEPTOOLS} ""
+  ${EndIf}
+FunctionEnd
+
+; 安装成功（含静默安装）后调用。带 /RESTART 时重新打开新版程序：
+; 安装器自己是提权进程，直接 ExecShell 拉起的是管理员窗口；交给已经在登录会话里的
+; explorer.exe 打开则回到普通用户权限。
+Function .onInstSuccess
+  ${If} $Restart == 1
+    ${If} ${FileExists} "$INSTDIR\bin\adbtools-rust.exe"
+      DetailPrint "重新启动 ADB Tools"
+      ExecShell "open" "$WINDIR\explorer.exe" '"$INSTDIR\bin\adbtools-rust.exe"'
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 

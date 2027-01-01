@@ -5,6 +5,7 @@
 mod adb;
 mod app;
 mod autocomplete;
+mod edition;
 mod instance;
 mod model;
 mod qr;

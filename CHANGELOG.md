@@ -10,6 +10,8 @@ ADB Tools（Rust + CPUI 版）的版本变更记录，按时间倒序排列，�
 ## 未发布
 
 ### 新增
+- About 版本行显示运行形态：`setup 安装版` 或 `便携版`。按安装包写入注册表的安装目录（`InstallDir` → 卸载项 `InstallLocation` / `DisplayIcon` / `UninstallString` 回退）与当前 exe 路径精确比对，只有正好是 `<安装目录>\bin\adbtools-rust.exe` 才算 setup 安装版，同机同时存在两者时运行的便携版不会被误判。
+- setup 安装版新增**自动下载并安装更新**（默认开启，About 更新区可关，`settings.ini` 的 `update.autoInstall=0`）：检查发现新版本后自动下载安装包并做 SHA256 校验，通过后直接以 `setup.exe /S /RESTART` 静默安装并退出本进程，装完由安装包以普通权限自动重启新版。安装包是 perMachine，过程中仍会弹一次 UAC；点「否」或下载失败会留在旧版界面并提示，可手动重试，同一会话不循环重试。便携版不显示该勾选项，仍手动下载 setup 包更新。
 - 环境对话框里的路径支持在文件夹中打开：当前使用的 adb、server 程序、每条候选 adb、scrcpy 右侧各有一个文件夹按钮（悬停提示「在文件夹中打开」），点了在资源管理器中定位并选中该文件；文件不存在的路径（PATH 里也没有 adb 时的裸名字 `adb`、已被删除的 server exe）不出按钮。路径文字照旧可拖选复制，点按钮不会切换单选项。同时把传给资源管理器的 `/select` 参数改成显式带引号，路径含空格（如 `Program Files`）也能正确定位。
 - 右栏 Scrcpy Options 新增 **Keyboard** 下拉，对应随包 scrcpy v5.0.1 的 `--keyboard=<mode>`：`SDK (default)` / `UHID` / `AOA` / `Disabled` 四档，悬停有各档说明。默认 `SDK` 不追加参数（命令行与之前一致），选其余三档才拼出 `--keyboard=uhid` / `--keyboard=aoa` / `--keyboard=disabled`；选择立即落盘 `scrcpy.keyboard`，旧配置缺这行时按 `sdk` 读取。命令框里显式再写 `--keyboard=…` 仍排在面板参数之后，以命令框那次为准。
 

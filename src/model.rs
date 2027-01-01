@@ -332,6 +332,8 @@ pub struct Config {
     pub check_updates: bool,
     /// 上次查询更新的时间（毫秒），用来把自动检查节流到每天一次。
     pub update_check_ms: i64,
+    /// setup 安装版发现新版本后自动下载并静默安装（便携版不生效）。
+    pub auto_install_update: bool,
     /// mDNS 自动扫描的正常间隔（秒）；连续失败两次后会临时退避到 5 分钟。
     pub mdns_interval_secs: u32,
     /// 在线设备列表自动刷新的间隔（秒）。
@@ -364,6 +366,7 @@ impl Default for Config {
             close_to_tray: true,
             check_updates: true,
             update_check_ms: 0,
+            auto_install_update: true,
             mdns_interval_secs: MDNS_INTERVAL_DEFAULT,
             devices_interval_secs: DEVICES_INTERVAL_DEFAULT,
             mdns_auto_refresh: true,

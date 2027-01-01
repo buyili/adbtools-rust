@@ -136,6 +136,7 @@ PATH 是安装包最危险的一步，NSIS 的字符串上限是 1024 字符，`
 ### 升级与卸载
 
 - 升级直接覆盖安装：`.onInit` 会从 `HKLM\Software\adbtools-rust\InstallDir` 沿用上次的安装目录（`/D=` 可以覆盖）。
+- 自动更新用运行期开关 `/RESTART`：安装成功后（`.onInstSuccess`）经 `explorer.exe` 以普通权限重新启动 `$INSTDIR\bin\adbtools-rust.exe`；图形向导不带这个开关，行为不变。
 - `tools\` 默认整份换成安装包自带的版本；勾「保留现有的 adb / scrcpy」（或 `/KEEPTOOLS`）就跳过，见上面小节。替换时先 `RMDir /r` 掉 `bin\tools\scrcpy\` 再铺新的：scrcpy 的 dll 名字跟着版本走（5.0 起是 SDL3 + FFmpeg 9），只覆盖不清理会留一堆旧 dll 死文件。
 - 程序在跑时弹窗确认，确认后 `taskkill /F /IM adbtools-rust.exe`；静默安装不问，直接杀。
 - 卸载优先删目录，`tools\` 删不掉才 `taskkill adb.exe / scrcpy.exe` 再重试——先杀会误伤用户其它 SDK 里的 adb。
@@ -157,10 +158,21 @@ PATH 是安装包最危险的一步，NSIS 的字符串上限是 1024 字符，`
 | 比版本 | 只比 `x.y.z` 三段数字，`1.0.3-beta.1` 与 `1.0.3` 视为同版 | 预发布不该催人升级 |
 | 下载 | `%TEMP%\adbtools-rust-update\<文件名>`，每 250ms 回报进度，`--retry 3` | 国内直连 GitHub 会 `Connection reset`，不重试大概率失败；同目录已有同大小且校验通过的文件直接复用 |
 | 取消 | 掐掉 curl 进程 + 删半截文件 + 递增下载编号让旧回包失效 | 编号不递增的话，取消后飞回来的进度会把界面又拉回「下载中」 |
-| 安装 | `ShellExecuteW(0, "runas", path, ...)`，返回值 >32 才算成功；成功才 `quit_pending` | setup.exe 带 `requireAdministrator`，`Command::spawn` 直接 740；`runas` 会弹 UAC，用户点「否」就留在界面上，不能退出 |
-| 退出时机 | 拉起向导后本进程退出 | NSIS 要覆盖 `bin\adbtools-rust.exe`，文件被占着换不掉 |
+| 安装 | `ShellExecuteW(0, "runas", path, args, ...)`，返回值 >32 才算成功；成功才 `quit_pending` | setup.exe 带 `requireAdministrator`，`Command::spawn` 直接 740；`runas` 会弹 UAC，用户点「否」就留在界面上，不能退出 |
+| 自动安装 | setup 安装版且 `update.autoInstall` 开着（默认开）时，发现新版自动下载校验，完成后自动传 `/S /RESTART` 静默安装；便携版不触发，仍在 About 手动点「下载并安装」走向导 | 自动路径不弹向导，但 perMachine 安装仍会弹一次 UAC；被拒时留在界面可手动重试，本轮不再自动重试 |
+| 退出与重启 | 自动安装拉起安装包后本进程退出；`/RESTART` 让安装器在装完后经 `explorer.exe` 以普通权限重新启动新版。手动向导不带 `/RESTART`，仍由完成页勾选是否运行 | NSIS 要覆盖 `bin\adbtools-rust.exe`，文件被占着换不掉；提权安装器直接 `ExecShell` 会拉起管理员窗口，交给 `explorer.exe` 代启才是普通权限 |
 
-UAC 弹窗期间 `ShellExecute` 是同步阻塞的（实测无人值守时约 2 分钟才返回），所以这一步扔在后台线程里，界面照常刷新；结果回来再决定退出还是弹错误。装完不会自动重启程序，和下面「升级与卸载」里的老限制一致。
+UAC 弹窗期间 `ShellExecute` 是同步阻塞的（实测无人值守时约 2 分钟才返回），所以这一步扔在后台线程里，界面照常刷新；结果回来再决定退出还是弹错误。
+
+安装包按运行期开关调用：
+
+```powershell
+# 自动更新（程序内使用）：静默安装并在装完后重启新版
+dist\adbtools-rust-<版本>-x64-setup.exe /S /RESTART
+
+# 手动向导（About 里点「退出并安装」）：照旧带界面
+dist\adbtools-rust-<版本>-x64-setup.exe
+```
 
 ## 发版
 
@@ -232,10 +244,10 @@ certificate-profile-name = "你的证书配置文件名"
 ## 已知限制
 
 - **安装包是 perMachine**：装到 `%ProgramFiles%\adbtools-rust`，要管理员权限（UAC 提权；PATH 也是系统级的）。程序自己的 `settings.ini`、历史设备、Shell 右键菜单仍然在用户目录/HKCU，不冲突。
-- **升级时程序在跑**：安装包弹窗确认后强杀进程，装完不会自动重启程序（原来的 MSI 靠 Restart Manager 提示，现在没有这层）。
+- **升级时程序在跑**：安装包弹窗确认后强杀进程，装完不会自动重启程序（原来的 MSI 靠 Restart Manager 提示，现在没有这层）。程序内自动更新会传 `/RESTART`，装完后经 `explorer.exe` 以普通权限重新拉起新版；手动向导仍由完成页勾选是否运行。
 - **没有修复安装 / MST 定制**：MSI 那套企业分发能力（`msiexec /f`、MST、GPO）随着 MSI 移除一起没有了，只剩静默安装 `/S /D=` 与 `/ADDPATH`。
 - **卸载不会删 adb server**：`adb.exe` 被 kill 之前 `bin\tools` 删不干净，卸载前先在程序里退出、或在托盘「退出」。
-- **自动更新只覆盖 setup.exe**：程序内更新下载的是 `*-setup.exe`（perMachine，装的时候还要一次 UAC），绿色版 zip 不能被自己覆盖，用绿色版的人只能手动换 exe；1.0.2 及更早的版本里没有更新器，升上来仍需手工装一次。完整说明见上面「程序内更新」。
+- **自动更新只覆盖 setup.exe**：程序内更新下载的是 `*-setup.exe`（perMachine，自动安装时也仍要一次 UAC），绿色版 zip 不能被自己覆盖；About 版本行会显示 `setup 安装版` 或 `便携版`（按注册表 `InstallDir` 与当前 exe 路径精确匹配，读不到或不匹配按便携版），setup 版默认自动下载静默安装并重启，便携版只能手动下载 setup 包更新；1.0.2 及更早的版本里没有更新器，升上来仍需手工装一次。完整说明见上面「程序内更新」。
 
 ## 校验
 
