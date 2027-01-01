@@ -7,7 +7,7 @@ ADB Tools（Rust + CPUI 版）的版本变更记录，按时间倒序排列，�
 - 「未发布」区与后续新增条目固定使用这套小节名；历史已发布版本不回填。
 - 最新 tag 之后的改动先进「未发布」，发版时并入对应版本小节。
 
-## 未发布
+## v1.6.0 · 2027-01-02
 
 ### 新增
 - About 版本行显示运行形态：`setup 安装版` 或 `便携版`。按安装包写入注册表的安装目录（`InstallDir` → 卸载项 `InstallLocation` / `DisplayIcon` / `UninstallString` 回退）与当前 exe 路径精确比对，只有正好是 `<安装目录>\bin\adbtools-rust.exe` 才算 setup 安装版，同机同时存在两者时运行的便携版不会被误判。
