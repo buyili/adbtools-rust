@@ -108,7 +108,8 @@
 | --- | --- | --- |
 | 码率 | 8 档：1 / 2 / 4 / 8 / 16 / 32 / 64 / 128 Mbps，默认 8 | `model::ScrcpyOptions::BITRATES` |
 | 三个开关 | `Turn screen off`、`Show touches`、`Stay awake`，默认全开；改任一项即落盘 | `app::right_pane`、`store::save` |
-| 参数拼装 | `-s <serial>`、`-S`、`--show-touches`、`--stay-awake`、`-b <n>M` | `scrcpy::args` |
+| 键盘模式 | `Keyboard` 下拉四档：`SDK (default)`、`UHID`、`AOA`、`Disabled`，对应 scrcpy v5.0.1 的 `--keyboard=<mode>`；默认 `sdk` 不传参，其余三档才写旗标；与码率同处一张卡片平铺，改任一项即落盘 `scrcpy.keyboard`，旧配置缺这行时按 `sdk` 读 | `model::KeyboardMode`、`app::right_pane`、`store::save` |
+| 参数拼装 | `-s <serial>`、`-S`、`--show-touches`、`--stay-awake`、`--keyboard=<mode>`（非 sdk 时）、`-b <n>M` | `scrcpy::args` |
 | 命令框追加参数 | 用户写的 `scrcpy --record a.mp4` 去掉首个 `scrcpy` 后追加 | `scrcpy::extra_args` |
 | 进程启动 | 用 `CREATE_NO_WINDOW`（`0x0800_0000`），输出 piped 回填输出区。**不能换 `DETACHED_PROCESS`**：scrcpy 自己起 adb 时继承父进程控制台，父进程没控制台就会给每个 adb 新分配一个，一次投屏冒出几个黑框 | `scrcpy::spawn` |
 | 默认参数 | 行内 `Scrcpy` 按钮与命令框的 `scrcpy` 都走同一套选项 | `app::launch_scrcpy` |
@@ -231,7 +232,7 @@
 | 功能点 | 规则与实现要点 | 位置 |
 | --- | --- | --- |
 | 文件 | `%APPDATA%\adbtools-rust\settings.ini`，首次运行自动生成；纯文本可直接改 | `store::config_path` |
-| 键 | `theme`、`scrcpy.bitrate`、`scrcpy.turnScreenOff`、`scrcpy.showTouches`、`scrcpy.stayAwake`、`window.closeToTray`、`mdns.intervalSecs`、`update.autoCheck`、`update.lastCheck`、`tool.adb`、`tool.scrcpy`、`alias=`、`device=` | `store::serialize`、`store::parse` |
+| 键 | `theme`、`scrcpy.bitrate`、`scrcpy.turnScreenOff`、`scrcpy.showTouches`、`scrcpy.stayAwake`、`scrcpy.keyboard`、`window.closeToTray`、`mdns.intervalSecs`、`update.autoCheck`、`update.lastCheck`、`tool.adb`、`tool.scrcpy`、`alias=`、`device=` | `store::serialize`、`store::parse` |
 | 转义 | `%` → `%25`、`\t` → `%09`、`\n` → `%0A`、`\r` → `%0D` | `store::{escape,unescape}` |
 | 原子写 | 先写 `.tmp` 再 `rename`，写崩不留坏配置 | `store::save` |
 | 历史记录 | `device=` 后 8 个 TAB 分隔字段：serial、硬件号、product、model、device、brand、marketname、last_seen；字段不足 8 个、serial 为空、或者 serial 不是 `ip:port`（USB 串号 / mDNS 服务名）就丢弃；丢掉过条目时 `store::load` 顺手把干净内容写回文件 | `store::parse`、`store::load`、`model::is_network_serial` |
@@ -264,7 +265,7 @@
 
 ## 16. 自测覆盖
 
-`cargo test` 共 90 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
+`cargo test` 共 115 条（其中 2 条需要外界的用例带 `#[ignore]`：联网查更新、真机 adb 环境探测），按模块：
 
 | 文件 | 条数 | 覆盖点 |
 | --- | --- | --- |
@@ -274,4 +275,5 @@
 | `qr.rs` | 3 | 二维码 payload 格式、两次 ticket 不同、位图为方形且有暗像素 |
 | `update.rs` | 6 | Release 字段解析、版本比较、JSON 嵌套与转义、说明清洗成纯文本、体积格式化，另 1 条联网用例带 `#[ignore]` |
 | `shell_menu.rs` | 3 | Debug / Release 用不同 key、失效比较忽略大小写、`"<exe>" "%1"` 取出 exe |
-| `scrcpy.rs` | 3 | 裸名字 `adb` 不导出、完整路径原样导出、`spawn` 真的把 `ADB` 写进子进程环境（起 `cmd /c echo %ADB%` 读回来） |
+| `scrcpy.rs` | 6 | 裸名字 `adb` 不导出、完整路径原样导出、`spawn` 真的把 `ADB` 写进子进程环境（起 `cmd /c echo %ADB%` 读回来）；默认键盘模式不写 `--keyboard`、uhid/aoa/disabled 各拼出 `--keyboard=<mode>` 且排在 `-b` 之前、命令框追加参数排在面板参数之后 |
+| `store.rs` | 4 | 丢 USB 历史行、行数差检出脏条目、历史字段回环、`scrcpy.keyboard` 四档回环与未知值回落 `sdk` |

@@ -3331,6 +3331,20 @@ impl AdbTools {
                         store::save(&self.cfg);
                     }
                 });
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text("Keyboard")
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .w(60);
+                    if ui
+                        .select(&mut self.cfg.scrcpy.keyboard, KeyboardMode::MODES)
+                        .w(140)
+                        .tooltip("--keyboard：电脑键盘输入发给手机的方式。SDK 走系统接口（默认）；UHID / AOA 模拟实体键盘，需先在手机「设置 → 系统 → 语言和输入法 → 物理键盘」配好布局，AOA 仅 USB 可用；Disabled 不发送键盘输入")
+                        .changed()
+                    {
+                        store::save(&self.cfg);
+                    }
+                });
                 ui.row().w_fill().gap(14).flex_wrap().children(|ui| {
                     if ui
                         .checkbox(&mut self.cfg.scrcpy.turn_screen_off, "Turn screen off")
@@ -5129,7 +5143,7 @@ impl AdbTools {
                 [
                     "· 设备列表：USB / 无线 / mDNS / 历史设备",
                     "· adb connect、无线调试配对、一键切 Wi-Fi",
-                    "· scrcpy 投屏（码率、关屏、触控、常亮）",
+                    "· scrcpy 投屏（码率、关屏、触控、常亮、键盘模式）",
                     "· APK 安装、文件推送到 /sdcard/ADBTools/",
                     "· 命令控制台、常用命令、输出记录",
                     "· Shizuku / Brevent 启动，设备重命名",

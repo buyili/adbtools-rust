@@ -4,9 +4,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::model::{
-    is_network_serial, now_ms, Config, DevState, Device, Origin, ScrcpyOptions, ThemeMode,
-    DEVICES_INTERVAL_DEFAULT, DEVICES_INTERVAL_MAX, DEVICES_INTERVAL_MIN, MDNS_INTERVAL_DEFAULT,
-    MDNS_INTERVAL_MAX, MDNS_INTERVAL_MIN,
+    is_network_serial, now_ms, Config, DevState, Device, KeyboardMode, Origin, ScrcpyOptions,
+    ThemeMode, DEVICES_INTERVAL_DEFAULT, DEVICES_INTERVAL_MAX, DEVICES_INTERVAL_MIN,
+    MDNS_INTERVAL_DEFAULT, MDNS_INTERVAL_MAX, MDNS_INTERVAL_MIN,
 };
 
 const FILE_NAME: &str = "settings.ini";
@@ -71,6 +71,10 @@ fn serialize(config: &Config) -> String {
     out.push_str(&format!(
         "scrcpy.stayAwake={}\n",
         config.scrcpy.stay_awake as u8
+    ));
+    out.push_str(&format!(
+        "scrcpy.keyboard={}\n",
+        config.scrcpy.keyboard.key()
     ));
     out.push_str(&format!(
         "window.closeToTray={}\n",
@@ -147,6 +151,7 @@ fn parse(text: &str) -> Config {
             "scrcpy.turnScreenOff" => config.scrcpy.turn_screen_off = value.trim() == "1",
             "scrcpy.showTouches" => config.scrcpy.show_touches = value.trim() == "1",
             "scrcpy.stayAwake" => config.scrcpy.stay_awake = value.trim() == "1",
+            "scrcpy.keyboard" => config.scrcpy.keyboard = KeyboardMode::parse(value),
             "window.closeToTray" => config.close_to_tray = value.trim() == "1",
             "update.autoCheck" => config.check_updates = value.trim() == "1",
             "update.lastCheck" => config.update_check_ms = value.trim().parse().unwrap_or(0),
@@ -317,5 +322,34 @@ mod tests {
             Some("android_id:5db13f506b3d2d1b")
         );
         assert_eq!(back.history[0].last_seen, 1798427516651);
+    }
+
+    /// 默认配置写出 `scrcpy.keyboard=sdk`；各档写进去再读回来不变，未知值回落 sdk。
+    #[test]
+    fn keyboard_mode_round_trips() {
+        let mut config = Config::default();
+        assert!(serialize(&config).contains("scrcpy.keyboard=sdk\n"));
+
+        for (mode, key) in [
+            (KeyboardMode::Uhid, "uhid"),
+            (KeyboardMode::Aoa, "aoa"),
+            (KeyboardMode::Disabled, "disabled"),
+            (KeyboardMode::Sdk, "sdk"),
+        ] {
+            config.scrcpy.keyboard = mode;
+            let text = serialize(&config);
+            assert!(text.contains(&format!("scrcpy.keyboard={key}\n")), "{text}");
+            assert_eq!(parse(&text).scrcpy.keyboard, mode);
+        }
+
+        assert_eq!(
+            parse("scrcpy.keyboard=foo\n").scrcpy.keyboard,
+            KeyboardMode::Sdk
+        );
+        // 老配置文件没有这一行：保持默认的 sdk，行为和升级前一致。
+        assert_eq!(
+            parse("scrcpy.bitrate=8\n").scrcpy.keyboard,
+            KeyboardMode::Sdk
+        );
     }
 }

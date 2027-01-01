@@ -208,13 +208,58 @@ pub struct Rerun {
     pub timeout: Duration,
 }
 
-/// scrcpy 的三项开关和码率。
+/// scrcpy `--keyboard` 的取值（v5.0.1 文档：disabled / sdk / uhid / aoa）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyboardMode {
+    /// `sdk`：走 Android 系统接口发按键事件，scrcpy 的默认值。
+    #[default]
+    Sdk,
+    /// `uhid`：用设备内核 UHID 模块模拟实体 HID 键盘。
+    Uhid,
+    /// `aoa`：用 AOAv2 协议模拟实体键盘，仅 USB 可用。
+    Aoa,
+    /// `disabled`：不发送键盘输入。
+    Disabled,
+}
+
+impl KeyboardMode {
+    /// 下拉里的四档，标签是界面上显示的文字。
+    pub const MODES: &'static [(KeyboardMode, &'static str)] = &[
+        (Self::Sdk, "SDK (default)"),
+        (Self::Uhid, "UHID"),
+        (Self::Aoa, "AOA"),
+        (Self::Disabled, "Disabled"),
+    ];
+
+    /// 写进 `settings.ini` 的值，也是 `--keyboard=<mode>` 的参数。
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Sdk => "sdk",
+            Self::Uhid => "uhid",
+            Self::Aoa => "aoa",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "uhid" => Self::Uhid,
+            "aoa" => Self::Aoa,
+            "disabled" => Self::Disabled,
+            _ => Self::Sdk,
+        }
+    }
+}
+
+/// scrcpy 的几项开关、码率和键盘输入方式。
 #[derive(Debug, Clone, Copy)]
 pub struct ScrcpyOptions {
     pub bitrate: u32,
     pub turn_screen_off: bool,
     pub show_touches: bool,
     pub stay_awake: bool,
+    /// 对应 `--keyboard`；默认 `Sdk` 时 scrcpy 不加这个参数。
+    pub keyboard: KeyboardMode,
 }
 
 impl Default for ScrcpyOptions {
@@ -224,6 +269,7 @@ impl Default for ScrcpyOptions {
             turn_screen_off: true,
             show_touches: true,
             stay_awake: true,
+            keyboard: KeyboardMode::Sdk,
         }
     }
 }

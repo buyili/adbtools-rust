@@ -2,7 +2,7 @@
 
 use std::process::{Child, Command, Stdio};
 
-use crate::model::ScrcpyOptions;
+use crate::model::{KeyboardMode, ScrcpyOptions};
 
 /// 拼出 scrcpy 的参数（不含可执行文件本身）。
 pub fn args(serial: &str, options: &ScrcpyOptions) -> Vec<String> {
@@ -15,6 +15,11 @@ pub fn args(serial: &str, options: &ScrcpyOptions) -> Vec<String> {
     }
     if options.stay_awake {
         args.push("--stay-awake".to_string());
+    }
+    // scrcpy v5.0.1 的 `--keyboard=<mode>`：默认的 sdk 不传参，保持原来的命令行不变；
+    // 其余三档（uhid / aoa / disabled）才显式写出来。
+    if options.keyboard != KeyboardMode::Sdk {
+        args.push(format!("--keyboard={}", options.keyboard.key()));
     }
     args.push("-b".to_string());
     args.push(format!("{}M", options.bitrate));
@@ -78,6 +83,67 @@ pub fn spawn(exe: &str, adb: &str, args: &[String]) -> std::io::Result<Child> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 默认的键盘模式（sdk）不写 `--keyboard`，参数顺序和加这个选项之前完全一样。
+    #[test]
+    fn default_keyboard_mode_adds_no_flag() {
+        let args = args("emu-1", &ScrcpyOptions::default());
+        assert_eq!(
+            args,
+            vec![
+                "-s",
+                "emu-1",
+                "-S",
+                "--show-touches",
+                "--stay-awake",
+                "-b",
+                "8M",
+            ]
+        );
+        assert!(!args.iter().any(|arg| arg.starts_with("--keyboard")));
+    }
+
+    /// 其余三档各自拼出文档里的 `--keyboard=<mode>`，并且排在 `-b` 之前。
+    #[test]
+    fn non_default_keyboard_modes_emit_the_documented_flag() {
+        for (mode, flag) in [
+            (KeyboardMode::Uhid, "--keyboard=uhid"),
+            (KeyboardMode::Aoa, "--keyboard=aoa"),
+            (KeyboardMode::Disabled, "--keyboard=disabled"),
+        ] {
+            let options = ScrcpyOptions {
+                keyboard: mode,
+                ..ScrcpyOptions::default()
+            };
+            let args = args("emu-1", &options);
+            let pos = args
+                .iter()
+                .position(|arg| arg == flag)
+                .unwrap_or_else(|| panic!("{flag} 没出现在 {args:?}"));
+            let bitrate = args.iter().position(|arg| arg == "-b").unwrap();
+            assert!(pos < bitrate, "{flag} 应该排在 -b 之前：{args:?}");
+        }
+    }
+
+    /// 命令框里显式写的参数追加在面板参数之后，`--keyboard=…` 以用户写的那次为准。
+    #[test]
+    fn extra_args_are_appended_after_panel_args() {
+        let options = ScrcpyOptions {
+            keyboard: KeyboardMode::Uhid,
+            ..ScrcpyOptions::default()
+        };
+        let mut all = args("emu-1", &options);
+        all.extend(extra_args(&[
+            "scrcpy".to_string(),
+            "--keyboard=disabled".to_string(),
+        ]));
+        let flags: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .filter(|arg| arg.starts_with("--keyboard="))
+            .collect();
+        assert_eq!(flags, vec!["--keyboard=uhid", "--keyboard=disabled"]);
+    }
 
     /// 兜底值是裸名字 `adb`：不设，免得把用户自己的 `ADB` 覆盖成同名值。
     #[test]

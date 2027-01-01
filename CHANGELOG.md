@@ -11,6 +11,7 @@ ADB Tools（Rust + CPUI 版）的版本变更记录，按时间倒序排列，�
 
 ### 新增
 - 环境对话框里的路径支持在文件夹中打开：当前使用的 adb、server 程序、每条候选 adb、scrcpy 右侧各有一个文件夹按钮（悬停提示「在文件夹中打开」），点了在资源管理器中定位并选中该文件；文件不存在的路径（PATH 里也没有 adb 时的裸名字 `adb`、已被删除的 server exe）不出按钮。路径文字照旧可拖选复制，点按钮不会切换单选项。同时把传给资源管理器的 `/select` 参数改成显式带引号，路径含空格（如 `Program Files`）也能正确定位。
+- 右栏 Scrcpy Options 新增 **Keyboard** 下拉，对应随包 scrcpy v5.0.1 的 `--keyboard=<mode>`：`SDK (default)` / `UHID` / `AOA` / `Disabled` 四档，悬停有各档说明。默认 `SDK` 不追加参数（命令行与之前一致），选其余三档才拼出 `--keyboard=uhid` / `--keyboard=aoa` / `--keyboard=disabled`；选择立即落盘 `scrcpy.keyboard`，旧配置缺这行时按 `sdk` 读取。命令框里显式再写 `--keyboard=…` 仍排在面板参数之后，以命令框那次为准。
 
 ## v1.5.0 · 2026-12-30
 
