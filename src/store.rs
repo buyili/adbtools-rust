@@ -248,12 +248,16 @@ fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < bytes.len() {
+        // 用 `get` 取那两位十六进制：手写的 `%` 后面直接跟中文（`D:\100%纯净版\adb.exe`）
+        // 时，按字节切片会落在字符中间，`&text[i + 1..i + 3]` 直接 panic（启动即崩）。
+        // 落在字符边界外就当成普通字符，原样保留。
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = &text[i + 1..i + 3];
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte as char);
-                i += 3;
-                continue;
+            if let Some(hex) = text.get(i + 1..i + 3) {
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    out.push(byte as char);
+                    i += 3;
+                    continue;
+                }
             }
         }
         let ch = text[i..].chars().next().unwrap_or(' ');
@@ -372,5 +376,27 @@ mod tests {
             parse("scrcpy.bitrate=8\n").scrcpy.keyboard,
             KeyboardMode::Sdk
         );
+    }
+
+    /// 写出去的转义必须能原样读回来：`%` 自己也要靠 `%25` 才能穿过 ini。
+    #[test]
+    fn escapes_round_trip() {
+        let raw = "D:\\100%\\工具\\adb.exe\tx\ny";
+        assert_eq!(unescape(&escape(raw)), raw);
+    }
+
+    /// 手写的配置里 `%` 后面直接跟多字节字符时，按字节切两位十六进制会落在字符中间。
+    /// 这里以前会 panic，而它跑在启动读配置的路径上：整个程序再也起不来。
+    #[test]
+    fn percent_before_multibyte_char_does_not_panic() {
+        let text = "D:\\100%纯净版\\scrcpy.exe";
+        assert_eq!(unescape(text), text);
+    }
+
+    /// 走一遍真正的入口：`parse` 是 `load` 处理 settings.ini 的地方。
+    #[test]
+    fn parse_keeps_path_with_percent_before_chinese() {
+        let config = parse("tool.scrcpy=D:\\100%纯净版\\scrcpy.exe\n");
+        assert_eq!(config.scrcpy_path, "D:\\100%纯净版\\scrcpy.exe");
     }
 }
